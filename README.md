@@ -1,10 +1,12 @@
 # 电池仪表 · NIU Ride Kit
 
-**用 Java 离线解析蚂蚁保护板和 LDJN 控制器数据，计算一趟骑行的放电、回充与净耗电。**
+**用 Java 解析电池、控制器和车辆状态，计算骑行能耗。在 Android 上还可以接入登录表单和蓝牙通知。**
 
-[运行示例](#运行示例) · [支持范围](#支持范围) · [接入数据](#接入数据) · [常见问题](#常见问题) · [免责声明](DISCLAIMER.md) · [致谢](#致谢)
+[运行示例](#运行示例) · [支持范围](#支持范围) · [Android 接入](android/README.md) · [接入数据](#接入数据) · [常见问题](#常见问题) · [免责声明](DISCLAIMER.md) · [致谢](#致谢)
 
-这是「电池仪表」Android App 的部分开源代码。三个模块仅依赖 Java 标准库，可接入已有的数据源，也可直接运行合成样本。仓库提供源码、示例和测试，不提供手机安装包、设备连接或车辆控制功能。
+这是「电池仪表」Android App 的部分开源代码。Java 核心库只依赖标准库，可处理已有数据。可选的 Android 模块提供登录弹窗、BLE 扫描、连接、通知订阅和断线重连。
+
+**使用边界**　登录结果由接入方提供。本库不连接小牛账号服务，不包含车辆鉴权、密钥管理、车控或投屏代码。订阅通知时只写入通知配置描述符（CCCD），不向设备发送业务指令。需要认证或轮询的设备可能只显示已连接，收不到车况。
 
 ## 运行示例
 
@@ -18,12 +20,19 @@ sh check.sh
 
 ```text
 7 checks passed
+3 session and notification checks passed
 BMS   76%  52.0 V  10.0 A  520 W  spread 10 mV
 LDJN  300 rpm  25.55 km/h (reference)
 Ride  3.6 s covered  0.52 Wh net
 ```
 
 示例用两次相隔 3.6 秒的 520 W 采样。全程功率不变，所以净耗电是 `520 × 3.6 ÷ 3600 = 0.52 Wh`。示例中的帧由程序构造，车速使用样车系数换算。
+
+要在 Android 项目中使用，先安装 Android SDK Platform 35 并设置 `ANDROID_HOME`，再执行以下命令。脚本会同时构建核心库和 `build/niu-ride-kit-android.jar`。权限声明、接入示例和生命周期管理见 [Android 接入说明](android/README.md)。
+
+```sh
+sh check.sh --android
+```
 
 ## 支持范围
 
@@ -32,8 +41,11 @@ Ride  3.6 s covered  0.52 Wh net
 | [蚂蚁保护板](src/main/java/ridekit/AntProtocol.java) | 新版实时帧或经典版 140 字节帧，可分包 | SOC、总压、电流、功率、单体电压、压差、温度等 | 两种布局均有合成测试。字段可用性取决于板型和固件 |
 | [LDJN 控制器](src/main/java/ridekit/LdjnProtocol.java) | 完整的 19 字节遥测回包 | 7 个原始字、转速、参考车速、母线与相线电流、电压、温度原值、刹车位 | 只识别对应帧头及 CRC。没有推断档位 |
 | [骑行统计](src/main/java/ridekit/RideSession.java) | 同一数据源按时间排列的功率、电流和 SOC | 放电量、回充量、净耗电、安时、峰值和采样覆盖时间 | 只积分有连续采样的区间，不补算中断期间的能耗 |
+| [原车状态](src/main/java/ridekit/NiuStatus.java) | 已知的 25 字节明文状态回包，可分包、合包 | 电门状态、报警声音开关 | 仅适用于指定的 18 字节状态载荷。相同长度的其他响应无法自动区分 |
+| [会话状态](src/main/java/ridekit/LoginSession.java) · [登录弹窗](android/src/main/java/ridekit/android/LoginDialog.java) | 接入方返回的登录结果 | 防重复提交、失败重试、退出、过期和旧回调隔离 | 只保存内存状态，进程重启后从未登录开始 |
+| [Android BLE](android/src/main/java/ridekit/android/BleNotifications.java) | 用户选定的设备及服务、特征 UUID | 扫描、连接、订阅通知和可选重连 | 仅接收 Notify 通知，连接成功不代表已通过设备认证 |
 
-这三部分取自 Android 1.0.28 的正式版代码，独立整理了包名、可见性和依赖。测试覆盖数据解析与计算，不能据此推定其他车型或固件兼容。使用前请阅读[适用范围与免责声明](DISCLAIMER.md)。
+核心逻辑取自「电池仪表」Android 1.0.28 正式版，拆分时移除了应用专用依赖，并把登录结果、设备选择和权限管理交给接入方。自动化测试使用合成数据。另在两台 Android 16 模拟器间验证了扫描、连接、订阅、分包接收和断线重连。尚未对拆出的组件做实车验证。使用前请阅读[适用范围与免责声明](DISCLAIMER.md)。
 
 ## 接入数据
 
@@ -72,6 +84,8 @@ class Trip {
 | `append` 返回 `null` | 分包可能尚未收齐，也可能报文损坏或格式不符。保留实例继续接收，用 `Diagnostics.parsed` 查看校验结果 |
 | 读数是零或空值 | 真实零转速、零电量会保留。缺少有效探头或不足两个有效单体时，相应温度或压差可以是 `null` |
 | 记录了 10 分钟，能耗只覆盖 8 分钟 | 比较 `durationMillis()` 与 `coveredMillis()`，检查断流、暂停、数据源变化和重复时间戳 |
+| 已经进入 `LISTENING`，但没有读数 | 确认目标特征会主动通知，且数据与解析器匹配。外设重启后重连连续超时，可重新扫描并选择设备 |
+| 登录后没有车辆列表 | 本库只处理表单和会话状态，不访问账号或车辆接口 |
 | 编译提示不支持版本 17 | 用 `javac -version` 和 `java -version` 确认两者都指向 JDK 17 或更高版本 |
 
 ## 反馈与贡献
@@ -83,7 +97,7 @@ class Trip {
 - 感谢 [lswlc33/maibms](https://github.com/lswlc33/maibms) 对蚂蚁保护板新版实时帧的整理。
 - 感谢 [syssi/esphome-ant-bms](https://github.com/syssi/esphome-ant-bms/tree/main/components/ant_bms_old_ble) 提供经典版协议的实现参考。
 
-以下两项致谢涉及「电池仪表」App 的研究与适配。当前开源库不含账号登录、原车蓝牙连接或仪表投屏代码。
+以下两项致谢涉及「电池仪表」App 的协议研究与适配。仓库中的登录表单和 BLE 连接组件独立于厂商服务。
 
 - 感谢 [BaesTheorem/niu-kqi](https://github.com/BaesTheorem/niu-kqi) 对小牛云端账号接口、蓝牙通信协议及寄存器字段的公开研究，为「电池仪表」的协议分析与功能适配提供了参考。
 - 感谢 [LuoJuly/Carwithin_NIU](https://github.com/LuoJuly/Carwithin_NIU) 在小牛仪表投屏、车型适配及 Wi-Fi 直连方面的开源探索与经验分享。本页也借鉴了该项目区分设备支持范围与实测结果的写法。
