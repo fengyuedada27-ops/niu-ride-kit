@@ -10,6 +10,7 @@ import org.json.JSONObject;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.SocketTimeoutException;
 import java.net.URL;
 import java.net.URLEncoder;
 import java.nio.ByteBuffer;
@@ -38,7 +39,7 @@ import javax.net.ssl.HttpsURLConnection;
 public final class NiuAccount implements AutoCloseable {
     public enum Result {
         SIGNED_IN, AUTH_STARTED, LOGIN_REJECTED, VERIFICATION_REQUIRED, RATE_LIMITED,
-        EXPIRED, NOT_OWNER, DEVICE_MISMATCH, BLE_UNAVAILABLE, INVALID_RESPONSE, UNAVAILABLE
+        EXPIRED, NOT_OWNER, DEVICE_MISMATCH, BLE_UNAVAILABLE, INVALID_RESPONSE, UNAVAILABLE, NO_DATA
     }
 
     /** Opaque selection from this sign-in. No public constructor, serial number or credentials. */
@@ -82,6 +83,9 @@ public final class NiuAccount implements AutoCloseable {
     private static final String LOGIN = "https://account.niu.com/v3/api/oauth2/token";
     private static final String VEHICLES = "https://app-api.niu.com/v5/scooter/list";
     private static final String BOUND_BLE = "https://app-api.niu.com/v5/ble/bleinfo";
+    private static final String VEHICLE_REPORT = "https://app-api.niu.com/v5/scooter/motor_data/index_info";
+    private static final String BATTERY_REPORT = "https://app-api.niu.com/v3/motor_data/battery_info";
+    private static final String TIRE_REPORT = "https://app-api.niu.com/v5/tire_gauge/realtime";
     private final Handler owner = new Handler(Objects.requireNonNull(Looper.myLooper(), "Looper required"));
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private volatile boolean closed;
@@ -112,7 +116,7 @@ public final class NiuAccount implements AutoCloseable {
             execute(result, () -> {
                 JSONObject data;
                 try {
-                    data = request(LOGIN, null, form);
+                    data = request(LOGIN, null, form, null);
                 } finally {
                     Arrays.fill(form, (byte) 0);
                 }
@@ -138,25 +142,62 @@ public final class NiuAccount implements AutoCloseable {
         return vehicles;
     }
 
+    private boolean selectedHere(Vehicle selected, Consumer<Result> failure) {
+        requireIdle();
+        Objects.requireNonNull(failure);
+        if (token != null && selected != null && vehicles.contains(selected)) return true;
+        failure.accept(Result.NOT_OWNER);
+        return false;
+    }
+
+    private void checkOwnership(Vehicle selected, String signed) throws IOException {
+        if (!owners(signed).stillOwns(selected)) throw new Failure(Result.NOT_OWNER);
+    }
+
+    /**
+     * Read one cloud snapshot without Bluetooth. Only the selected owner vehicle is queried.
+     * One callback on this Looper unless closed. Inspect unavailable for partial results.
+     */
+    public void readCloudTelemetry(Vehicle selected, Consumer<CloudTelemetry> received, Consumer<Result> failure) {
+        Objects.requireNonNull(received);
+        if (!selectedHere(selected, failure)) return;
+        String signed = token;
+        execute(failure, () -> {
+            checkOwnership(selected, signed);
+            JSONObject vehicle = section(VEHICLE_REPORT, signed, selected);
+            JSONObject battery = section(BATTERY_REPORT, signed, selected);
+            JSONObject tires = section(TIRE_REPORT, signed, selected);
+            CloudTelemetry data = new CloudTelemetry(vehicle, battery, tires, System.currentTimeMillis());
+            if (data.empty()) throw new Failure(data.unavailable.isEmpty() ? Result.NO_DATA : Result.UNAVAILABLE);
+            // The three requests may span a change in ownership. Discard the entire result if so.
+            checkOwnership(selected, signed);
+            owner.post(() -> {
+                if (closed) return;
+                busy = false;
+                received.accept(data);
+            });
+        });
+    }
+
+    private JSONObject section(String endpoint, String signed, Vehicle selected) throws IOException {
+        try {
+            return request(endpoint, signed, null, selected);
+        } catch (SocketTimeoutException timeout) {
+            return null;
+        }
+    }
+
     /** Recheck ownership and hand the matching key directly to the selected GATT session. */
     public void authenticate(Vehicle selected, BleSession session, Consumer<Result> result) {
-        requireIdle();
-        Objects.requireNonNull(result);
-        if (token == null || selected == null || !vehicles.contains(selected)) {
-            result.accept(Result.NOT_OWNER);
-            return;
-        }
+        if (!selectedHere(selected, result)) return;
         if ((linked != null && !linked.isClosed()) || !session.canAuthenticate()) {
             result.accept(Result.BLE_UNAVAILABLE);
             return;
         }
         String signed = token;
         execute(result, () -> {
-            if (!owners(signed).stillOwns(selected)) throw new Failure(Result.NOT_OWNER);
-            JSONObject data = request(BOUND_BLE + "?sn=" + escape(selected.id), signed, null);
-            if ((data.has("sn") && !selected.id.equals(data.opt("sn")))
-                    || (data.has("sn_id") && !selected.id.equals(data.opt("sn_id"))))
-                throw new Failure(Result.DEVICE_MISMATCH);
+            checkOwnership(selected, signed);
+            JSONObject data = request(BOUND_BLE, signed, null, selected);
             if (!(data.opt("bleMac") instanceof String address)
                     || !(data.opt("blePassword") instanceof String password)
                     || !password.matches("[ -~]{16}") || password.trim().isEmpty()) throw new Failure(Result.INVALID_RESPONSE);
@@ -188,7 +229,7 @@ public final class NiuAccount implements AutoCloseable {
     }
 
     private Owners owners(String signed) throws IOException {
-        JSONObject data = request(VEHICLES, signed, null);
+        JSONObject data = request(VEHICLES, signed, null, null);
         JSONArray items = data.optJSONArray("items");
         if (items == null) throw new Failure(Result.INVALID_RESPONSE);
         Owners owners = new Owners();
@@ -287,15 +328,19 @@ public final class NiuAccount implements AutoCloseable {
         }
     }
 
-    private JSONObject request(String url, String signed, byte[] form) throws IOException {
+    private JSONObject request(String endpoint, String signed, byte[] form, Vehicle selected) throws IOException {
         if (closed) throw new Failure(Result.UNAVAILABLE);
-        boolean login = LOGIN.equals(url);
-        boolean key = url.startsWith(BOUND_BLE + "?sn=");
+        boolean login = LOGIN.equals(endpoint);
+        boolean key = BOUND_BLE.equals(endpoint);
+        boolean dashboard = VEHICLE_REPORT.equals(endpoint) || TIRE_REPORT.equals(endpoint);
+        boolean cloud = dashboard || BATTERY_REPORT.equals(endpoint);
         if (login) {
             if (form == null || signed != null) throw new Failure(Result.INVALID_RESPONSE);
-        } else if (signed == null || form != null || (!key && !VEHICLES.equals(url))) {
+        } else if (signed == null || form != null || !(key || cloud || VEHICLES.equals(endpoint))) {
             throw new Failure(Result.INVALID_RESPONSE);
         }
+        if ((selected != null) != (key || cloud)) throw new Failure(Result.INVALID_RESPONSE);
+        String url = selected == null ? endpoint : endpoint + "?sn=" + escape(selected.id);
         HttpsURLConnection connection = (HttpsURLConnection) new URL(url).openConnection();
         try {
             connection.setInstanceFollowRedirects(false);
@@ -307,12 +352,12 @@ public final class NiuAccount implements AutoCloseable {
             connection.setRequestProperty("Accept-Language", "zh-CN");
             connection.setRequestProperty("User-Agent", "NIURideKit/1 (Android)");
             if (signed != null) connection.setRequestProperty("token", signed);
-            if (key) {
+            if (key || dashboard) {
                 // Versioned response format used by the mainland Android service over HTTPS.
                 connection.setRequestProperty("User-Agent", "manager/5.20.0 (android; Android "
                         + android.os.Build.VERSION.RELEASE + ");lang=zh-CN;clientIdentifier=Domestic;"
                         + "timezone=Asia/Shanghai;model=Android;deviceName=Android;ostype=android;integration=NIURideKit");
-                connection.setRequestProperty("X-No-Encrypt", "1");
+                if (key) connection.setRequestProperty("X-No-Encrypt", "1");
             }
             if (login) {
                 connection.setRequestMethod("POST");
@@ -325,6 +370,7 @@ public final class NiuAccount implements AutoCloseable {
             if (http == 401) throw new Failure(login ? Result.LOGIN_REJECTED : Result.EXPIRED);
             if (http == 403) throw new Failure(Result.VERIFICATION_REQUIRED);
             if (http == 429) throw new Failure(Result.RATE_LIMITED);
+            if (cloud && (http == 404 || (http >= 500 && http <= 599))) return null;
             if (http != 200) throw new Failure(Result.UNAVAILABLE);
             if (closed) throw new Failure(Result.UNAVAILABLE);
             JSONObject response;
@@ -341,7 +387,13 @@ public final class NiuAccount implements AutoCloseable {
                 throw new Failure(login ? Result.LOGIN_REJECTED : Result.INVALID_RESPONSE);
             }
             JSONObject data = response.optJSONObject("data");
+            if (cloud && response.has("data") && response.isNull("data")) return null;
             if (data == null) throw new Failure(Result.INVALID_RESPONSE);
+            if (selected != null && ((data.has("sn") && !selected.id.equals(data.opt("sn")))
+                    || (data.has("sn_id") && !selected.id.equals(data.opt("sn_id")))))
+                throw new Failure(Result.DEVICE_MISMATCH);
+            if (cloud && data.has("isMaster") && !Boolean.TRUE.equals(data.opt("isMaster")))
+                throw new Failure(Result.NOT_OWNER);
             return data;
         } finally {
             connection.disconnect();

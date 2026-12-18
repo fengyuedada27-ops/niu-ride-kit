@@ -35,6 +35,9 @@ if [ "${1:-}" = --android ]; then
         LICENSE THIRD_PARTY_NOTICES.md DISCLAIMER.md LICENSES
     compile -cp "$work/niu-ride-kit-android.jar" -d "$work/checks" \
         android/src/test/java/ridekit/android/*.java
+    # Compile device tests separately. The SDK's JSON stubs cannot execute on a desktop JVM.
+    compile -cp "$work/niu-ride-kit-android.jar:$platform" -d "$work/checks" \
+        android/src/androidTest/java/ridekit/android/*.java
     java -cp "$work/niu-ride-kit-android.jar:$work/checks" ridekit.android.ProjectionStepTest
     java -cp "$work/niu-ride-kit-android.jar:$work/checks" ridekit.android.BleHandshakeTest
     java -cp "$work/niu-ride-kit-android.jar:$work/checks" ridekit.android.BleTelemetryTest

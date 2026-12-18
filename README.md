@@ -1,12 +1,12 @@
-# 电池仪表 · NIU Ride Kit
+# NIU Ride Kit
 
 **解析电池、控制器和车辆状态，计算骑行能耗，向兼容仪表投送画面。**
 
-[运行示例](#运行示例) · [支持范围](#支持范围) · [车主登录与取钥](#车主登录与取钥) · [蓝牙鉴权](#蓝牙鉴权) · [只读车况](#原车蓝牙只读车况) · [仪表投屏](#仪表投屏) · [Android 接入](android/README.md) · [接入数据](#接入数据) · [常见问题](#常见问题) · [免责声明](DISCLAIMER.md) · [致谢](#致谢)
+[运行示例](#运行示例) · [支持范围](#支持范围) · [车主登录与取钥](#车主登录与取钥) · [云端车况](#云端只读车况) · [蓝牙鉴权](#蓝牙鉴权) · [蓝牙车况](#原车蓝牙只读车况) · [仪表投屏](#仪表投屏) · [Android 接入](android/README.md) · [接入数据](#接入数据) · [常见问题](#常见问题) · [免责声明](DISCLAIMER.md) · [致谢](#致谢)
 
-这里收录「电池仪表」Android 和 iOS 应用中可独立使用的组件。Java 核心库只依赖标准库，提供数据解析、骑行统计和蓝牙图片分包。Android 模块提供车主登录、本人绑定车辆的蓝牙密钥获取、BLE 通知、蓝牙鉴权、原车车况读取、投屏启停和图片写入。Swift 包提供 Wi-Fi 视频投屏。三个模块可按需选用。
+NIU Ride Kit 提供三个可独立接入的模块。Java 核心库只依赖标准库，提供数据解析、骑行统计和蓝牙图片分包。Android 模块提供车主登录、本人绑定车辆的蓝牙密钥获取、云端车况、BLE 通知、蓝牙鉴权、原车车况读取、投屏启停和图片写入。Swift 包提供 Wi-Fi 视频投屏。
 
-**使用边界**　接入方可使用已有密钥，也可让车主用本人的账号和密码登录。云端取钥仅限当前账号明确拥有的绑定车辆，密钥直接交给当前蓝牙会话。本库不保存或导出密钥，不提供通用写入或控车功能。投屏只处理接入方提供的画面，不抓取手机屏幕。请在停车后确认目标仪表和画面内容，阅读[适用范围与免责声明](DISCLAIMER.md)。
+**使用边界**　接入方可使用已有密钥，也可让车主用本人的账号和密码登录。云端车况和蓝牙取钥均限本人绑定的车主车辆。选择取钥时，密钥直接交给当前蓝牙会话。本库不保存或导出密钥，不提供通用写入或控车功能。投屏只处理接入方提供的画面，不抓取手机屏幕。请在停车后确认目标仪表和画面内容，阅读[适用范围与免责声明](DISCLAIMER.md)。
 
 ## 运行示例
 
@@ -46,20 +46,37 @@ sh check.sh --android
 | [会话状态](src/main/java/ridekit/LoginSession.java) · [登录弹窗](android/src/main/java/ridekit/android/LoginDialog.java) | 接入方返回的登录结果 | 防重复提交、失败重试、退出、过期和旧回调隔离 | 只保存内存状态，进程重启后从未登录开始 |
 | [Android BLE](android/src/main/java/ridekit/android/BleNotifications.java) | 用户选定的设备及服务、特征 UUID | 扫描、连接、订阅通知和可选重连 | 仅接收 Notify 通知，连接成功不代表已通过设备认证 |
 | [车主登录与取钥](android/src/main/java/ridekit/android/NiuAccount.java) | 接入方提供的本人账号和密码、用户选定的绑定车辆和已订阅的连接 | 登录后列出本人车辆，取钥前复核车主身份，核对设备后发起蓝牙鉴权 | 可选，适配中国大陆服务。排除共享车辆，不返回原始令牌或密钥 |
+| [云端只读车况](android/src/main/java/ridekit/android/CloudTelemetry.java) | 当前账号选定的本人绑定车辆 | 前后胎压、胎温、A 仓电量和预计续航 | 只读，按需刷新，不依赖蓝牙连接 |
 | [蓝牙鉴权](android/src/main/java/ridekit/android/BleSession.java) | 已授权连接、已订阅的 EA52 或 EA51 通道，以及自备或由车主登录流程交接的密钥 | 三轮握手、校验应答、响应仪表保活 | 仅当前连接有效。EA52 可以继续投屏 |
 | [原车只读车况](android/src/main/java/ridekit/android/BleTelemetry.java) | 通过鉴权且未投屏的 EA52 或 EA51 连接 | 前后胎压、前后胎温、车速、仪表和原车 BMS 电量、档位 | 仅查询固定的 8 项。保留原值，按车型核实单位和档名 |
 
-上表组件取自「电池仪表」Android 1.0.28 正式版。自动化测试使用合成数据。另在两台 Android 16 模拟器间验证了扫描、连接、订阅、分包接收和断线重连。
+自动化测试使用合成数据。另在两台 Android 16 模拟器间验证了扫描、连接、订阅、分包接收和断线重连。
 
 ## 车主登录与取钥
 
 按 [Android 车主登录示例](android/README.md#车主登录与取钥)接入 `NiuAccount`。只使用本地解析、自备密钥或登录弹窗时，无需启用账号服务。
 
 1. 由接入方提供本人账号和密码，调用 `account.login(...)`。收到 `SIGNED_IN` 后，用 `account.vehicles()` 显示可选车辆。登录时不取钥。
-2. 让用户选定自己的车辆和仪表。完成蓝牙订阅后，调用 `account.authenticate(selected, session, result)`。组件重新请求绑定列表，确认所选车辆仍属于当前车主后，只为这一辆车请求密钥。
-3. 返回的蓝牙地址必须与当前连接一致。响应如带车辆序列号，也必须匹配。收到 `AUTH_STARTED` 后，仍需等待 `BleSession.Event.AUTHENTICATED`。退出或换号时调用 `account.close()` 并释放连接。
+2. 让用户选定本人绑定的车辆。如只需[云端车况](#云端只读车况)，选车后即可查询，跳过蓝牙步骤。
+3. 需要蓝牙鉴权时，先确认仪表并完成蓝牙订阅，再调用 `account.authenticate(selected, session, result)`。组件重新请求绑定列表，确认所选车辆仍属于当前车主后，只为这一辆车请求密钥。
+4. 返回的蓝牙地址必须与当前连接一致。响应如带车辆序列号，也必须匹配。收到 `AUTH_STARTED` 后，仍需等待 `BleSession.Event.AUTHENTICATED`。退出或换号时调用 `account.close()` 并释放连接。
 
-共享、归属不明、重复记录和其他会话的选择都不能取钥。接口不接受手填序列号或蓝牙地址。已用模拟服务和两台 Android 模拟器验证以上流程，尚未用真实账号或实车验证拆出的组件。
+共享、归属不明、重复记录和其他会话的选择都不能取钥。接口不接受手填序列号或蓝牙地址。已用模拟服务和两台 Android 模拟器验证以上流程，尚未用真实账号或实车验证。
+
+## 云端只读车况
+
+车主登录后，从 `account.vehicles()` 选择本人绑定车辆，调用 `account.readCloudTelemetry(selected, onData, onFailure)` 刷新一次。只需要网络连接，不依赖蓝牙、原车密钥或定位权限。见 [Android 示例](android/README.md#云端只读车况)。
+
+| 读数 | `CloudTelemetry` 字段 | 数据来源 |
+| --- | --- | --- |
+| 前后胎压（bar） | `frontPressureBar`、`rearPressureBar` | 各轮传感器优先。缺少压力值时可用整车摘要 |
+| 前后胎温（°C） | `frontTemperatureC`、`rearTemperatureC` | 各轮传感器独立上报，保留零度和负温 |
+| 电量（%） | `batteryPercent` | 电池 A 仓，保留 0 到 100 的整数，可用整车上报补充 |
+| 预计续航（km） | `estimatedRangeKm` | 采用云端估算，整车报告优先，缺失时使用电池报告 |
+
+每个读数都带有数据来源和可用的上报时间。前后轮、同一轮的压力与温度可能在不同时间上报。缺失值为 `null`，零值原样保留。传感器断连或通信故障时，请把保留的数值标为参考，并核对时间。
+
+组件只接受本次登录返回的车辆对象，在请求前和交付读数前复核车主绑定。它会排除共享车辆，不提供手填序列号查询、批量抓取、位置或轨迹接口。云端车况已用 Android 模拟器和模拟服务验证，尚未使用真实账号或车辆验证。
 
 ## 蓝牙鉴权
 
@@ -69,7 +86,7 @@ sh check.sh --android
 2. 选择上面的车主登录流程，或用 `session.authenticate(key)` 提交自备的 16 字节蓝牙密钥。自备密钥时，调用返回后即可清空临时数组。请勿把密钥、鉴权数据包或设备标识放入代码、日志和问题反馈。
 3. 等待 `AUTHENTICATED`。EA52 可通过 `session.projection(mtu, results)` 创建投屏写入器，保活与投屏共用串行写入队列。失败或断线后关闭会话和连接，重新连接时重新鉴权。
 
-见 [Android 鉴权示例](android/README.md#蓝牙鉴权)。`sh check.sh --android` 用临时生成的测试数据验证两种通道，无需提供真实密钥或连接车辆。拆出的鉴权组件已在模拟器间验证，尚未实车验证。
+见 [Android 鉴权示例](android/README.md#蓝牙鉴权)。`sh check.sh --android` 用临时生成的测试数据验证两种通道，无需提供真实密钥或连接车辆。鉴权组件已在模拟器间验证，尚未实车验证。
 
 ## 原车蓝牙只读车况
 
@@ -103,7 +120,7 @@ sh check.sh --android
 
 启停事件表示本地流程完成，无法确认仪表实际显示的画面。**`close()` 只取消本地任务**，不能代替正常停止。已有投屏会话的应用可以继续直接调用 `send`，由应用自行启停。纯 Java 的 `BleJpegTransfer` 不访问蓝牙。
 
-蓝牙投屏逻辑取自 Android 1.0.28，Wi-Fi 投屏逻辑取自 iOS 1.0.3。**拆出的组件尚未做实车验证。** 已在两台 Android 16 模拟器之间通过 GATT 验证投屏启停、连续发图和传输中停止，接收端重组、解码并逐字节核对 JPEG。两种视频格式已在本机回环连接中验证，并用独立解码器检查输出。车型名称用于区分协议和尺寸，具体兼容性取决于仪表和固件。
+**投屏组件尚未做实车验证。** 已在两台 Android 16 模拟器之间通过 GATT 验证投屏启停、连续发图和传输中停止，接收端重组、解码并逐字节核对 JPEG。两种视频格式已在本机回环连接中验证，并用独立解码器检查输出。车型名称用于区分协议和尺寸，具体兼容性取决于仪表和固件。
 
 见[投屏接入指南](PROJECTION.md)，内含 Java 和 Swift 示例、回执处理及故障排查。`sh check.sh` 测试分包和回执，`sh check.sh --android` 另行编译写入器并测试启停顺序和固定报文。两个命令都不会连接设备。在装有 Xcode 和 Swift 6 工具链的 Mac 上，从仓库根目录运行 Wi-Fi 投屏测试。
 
@@ -150,6 +167,7 @@ class Trip {
 | 记录了 10 分钟，能耗只覆盖 8 分钟 | 比较 `durationMillis()` 与 `coveredMillis()`，检查断流、暂停、数据源变化和重复时间戳 |
 | 已经进入 `LISTENING`，但没有读数 | 确认目标特征会主动通知，且数据与解析器匹配。外设重启后重连连续超时，可重新扫描并选择设备 |
 | 没有收到 `AUTHENTICATED` | 检查所选通道、通知订阅、写入回调和系统时间。超时无法单独证明密钥有误。组件不会自动换通道或重试密钥 |
+| 云端车况缺项 | 先检查 `unavailable` 和各项上报时间。传感器未配对、没有上报或某个服务暂时不可用都可能导致缺项 |
 | 原车车况部分为空 | 原始值为 `null` 表示该项被拒读。原始电量超出 0 到 100 时，百分比方法也会返回 `null`。先查看原始字段 |
 | 登录后没有可选车辆 | `LoginDialog` 本身不联网。接入 `NiuAccount` 后请核实账号、服务地区及车主绑定关系。只有共享车辆时列表为空 |
 | 提示 `NOT_OWNER` 或 `DEVICE_MISMATCH` | 停止当前操作，在原厂应用确认绑定关系，重新选择车主车辆和对应的蓝牙设备 |
@@ -164,7 +182,8 @@ class Trip {
 - 感谢 [lswlc33/maibms](https://github.com/lswlc33/maibms) 对蚂蚁保护板新版实时帧的整理。
 - 感谢 [syssi/esphome-ant-bms](https://github.com/syssi/esphome-ant-bms/tree/main/components/ant_bms_old_ble) 提供经典版协议的实现参考。
 - 感谢 [BaesTheorem/niu-kqi](https://github.com/BaesTheorem/niu-kqi) 公开小牛账号和蓝牙协议研究。账号登录、绑定车辆列表和已绑定车辆的蓝牙密钥获取参考了其 [niu_cloud.py](https://github.com/BaesTheorem/niu-kqi/blob/main/niu_cloud.py)。原车蓝牙车况读取的字段地址、长度及类型参考了 [data/fields.json](https://github.com/BaesTheorem/niu-kqi/blob/2c6e9b12b1f66279c1932ee67c349ec331ae9928/data/fields.json) 中的 `generic` 表，随库保留其 [MIT 许可](LICENSES/niu-kqi-MIT.txt)。
-- 感谢 [LuoJuly/Carwithin_NIU](https://github.com/LuoJuly/Carwithin_NIU) 分享小牛仪表投屏和车型适配经验。「电池仪表」的 Wi-Fi 投屏参考了其 [iOS 1.5.32 niu.6](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.6)。本页也借鉴了该项目区分支持范围与实测结果的写法。
+- 云端车况的查询方式及字段映射参考 [gablau/node-red-contrib-niu-cloud 的云端连接器](https://github.com/gablau/node-red-contrib-niu-cloud/blob/16499fd55807f5d07a9f6981252d8d7e51d4a1b3/lib/niu-cloud-connector/index.js) 推导。感谢 [kylin7226/niu_cn](https://github.com/kylin7226/niu_cn/blob/27c8d8725e61985e1140c32fcc53d0ab6f5f6483/docs/api-reference.md) 整理整车与电池接口，便于交叉核对。
+- 感谢 [LuoJuly/Carwithin_NIU](https://github.com/LuoJuly/Carwithin_NIU) 分享小牛仪表投屏和车型适配经验。本项目的 Wi-Fi 投屏参考了其 [iOS 1.5.32 niu.6](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.6)。本页也借鉴了该项目区分支持范围与实测结果的写法。
 - 感谢 [DestroyerNo18/Carwithin-NX2026pro5inch](https://github.com/DestroyerNo18/Carwithin-NX2026pro5inch) 分享 NX 仪表 Wi-Fi TCP 投屏方案，感谢 [xmz28/CarWithin](https://github.com/xmz28/CarWithin) 提供原始投屏框架。
 - 感谢 [Xing08](https://github.com/loyekozej483-design/shoujiyibiao) 分享小牛 NXT 仪表蓝牙图片投屏的实现。各项目与本仓库的关系见[第三方说明](THIRD_PARTY_NOTICES.md)。
 

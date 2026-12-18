@@ -12,12 +12,14 @@
 
 ## 投屏与协议参考
 
-「电池仪表」iOS 版在适配 Wi-Fi 投屏时参考了 [LuoJuly/Carwithin_NIU 的 iOS 1.5.32 niu.6](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.6)（[AGPL-3.0](https://github.com/LuoJuly/Carwithin_NIU/blob/ios-v1.5.32-niu.6/LICENSE)）。本仓库从「电池仪表」中拆出投屏会话、H.264 编码和仪表分包逻辑，改为由接入方提供目标地址与画面。
+Wi-Fi 投屏参考了 [LuoJuly/Carwithin_NIU 的 iOS 1.5.32 niu.6](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.6)（[AGPL-3.0](https://github.com/LuoJuly/Carwithin_NIU/blob/ios-v1.5.32-niu.6/LICENSE)）。本项目实现投屏会话、H.264 编码和仪表分包，由接入方提供目标地址与画面。
 
-根据 [Carwithin_NIU 的致谢](https://github.com/LuoJuly/Carwithin_NIU#致谢)，NX 仪表 Wi-Fi TCP 方案源自 [DestroyerNo18/Carwithin-NX2026pro5inch](https://github.com/DestroyerNo18/Carwithin-NX2026pro5inch)，原始框架来自 [xmz28/CarWithin](https://github.com/xmz28/CarWithin)。该项目还感谢 SakanaToT 分享时间戳与分片的实现思路，以及 [Xing08](https://github.com/loyekozej483-design/shoujiyibiao) 分享蓝牙图片投屏经验。这里列出这些相关工作，供读者追溯来源。本仓库的蓝牙图片组件从「电池仪表」Android 版拆出。
+根据 [Carwithin_NIU 的致谢](https://github.com/LuoJuly/Carwithin_NIU#致谢)，NX 仪表 Wi-Fi TCP 方案源自 [DestroyerNo18/Carwithin-NX2026pro5inch](https://github.com/DestroyerNo18/Carwithin-NX2026pro5inch)，原始框架来自 [xmz28/CarWithin](https://github.com/xmz28/CarWithin)。该项目还感谢 SakanaToT 分享时间戳与分片的实现思路，以及 [Xing08](https://github.com/loyekozej483-design/shoujiyibiao) 分享蓝牙图片投屏经验。这里列出这些相关工作，供读者追溯来源。
 
-## 账号与蓝牙通信
+## 账号、云端车况与蓝牙通信
 
-账号登录、绑定车辆列表和本人绑定车辆的蓝牙凭据获取参考了 [BaesTheorem/niu-kqi 的 niu_cloud.py](https://github.com/BaesTheorem/niu-kqi/blob/main/niu_cloud.py)（[MIT](https://github.com/BaesTheorem/niu-kqi/blob/main/LICENSE)，Copyright (c) 2026 Alex Hedtke）。原车蓝牙只读车况从「电池仪表」Android 版的只读检测中拆出，保留表中列出的字段。分组读取、拒读拆分和连接管理由本项目实现。
+账号登录、绑定车辆列表和本人绑定车辆的蓝牙凭据获取参考了 [BaesTheorem/niu-kqi 的 niu_cloud.py](https://github.com/BaesTheorem/niu-kqi/blob/main/niu_cloud.py)（[MIT](https://github.com/BaesTheorem/niu-kqi/blob/main/LICENSE)，Copyright (c) 2026 Alex Hedtke）。蓝牙车况采用上表列出的通用字段。分组读取、拒读拆分和连接管理由本项目实现。
 
-本仓库的 [NiuAccount](android/src/main/java/ridekit/android/NiuAccount.java) 从「电池仪表」Android 版的相应流程拆出并重写，增加了选车会话隔离、取钥前复核和当前连接匹配。以上参考项目未作为依赖打包。示例和测试均使用为本项目构造的数据。
+[云端车况](android/src/main/java/ridekit/android/CloudTelemetry.java) 的整车、电池、前后轮查询及字段映射参考 [gablau/node-red-contrib-niu-cloud](https://github.com/gablau/node-red-contrib-niu-cloud/blob/16499fd55807f5d07a9f6981252d8d7e51d4a1b3/lib/niu-cloud-connector/index.js) 的公开接口推导，整车和电池字段另参考 [kylin7226/niu_cn 的接口说明](https://github.com/kylin7226/niu_cn/blob/27c8d8725e61985e1140c32fcc53d0ab6f5f6483/docs/api-reference.md)。感谢 [BlueAndi/niu-cloud-connector](https://github.com/BlueAndi/niu-cloud-connector) 的早期接口研究。
+
+[NiuAccount](android/src/main/java/ridekit/android/NiuAccount.java) 在本项目中实现会话隔离、车主绑定复核和蓝牙连接匹配。以上参考项目未作为依赖打包。示例和测试均使用为本项目构造的数据。

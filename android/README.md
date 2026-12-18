@@ -1,6 +1,6 @@
-# 在 Android 接入登录表单、蓝牙通知、鉴权和仪表投屏
+# 在 Android 接入车主登录、云端车况、蓝牙通信和仪表投屏
 
-[项目首页](../README.md) · [使用边界](../DISCLAIMER.md) · [登录弹窗](src/main/java/ridekit/android/LoginDialog.java) · [车主登录与取钥](#车主登录与取钥) · [蓝牙通知](src/main/java/ridekit/android/BleNotifications.java) · [蓝牙鉴权](#蓝牙鉴权) · [只读车况](#原车蓝牙只读车况)
+[项目首页](../README.md) · [使用边界](../DISCLAIMER.md) · [登录弹窗](src/main/java/ridekit/android/LoginDialog.java) · [车主登录与取钥](#车主登录与取钥) · [云端车况](#云端只读车况) · [蓝牙通知](src/main/java/ridekit/android/BleNotifications.java) · [蓝牙鉴权](#蓝牙鉴权) · [只读车况](#原车蓝牙只读车况)
 
 ## 构建
 
@@ -225,6 +225,7 @@ import java.util.List;
 import java.util.function.Consumer;
 import ridekit.LoginSession;
 import ridekit.android.BleSession;
+import ridekit.android.CloudTelemetry;
 import ridekit.android.LoginDialog;
 import ridekit.android.NiuAccount;
 
@@ -251,6 +252,15 @@ final class OwnerExample implements AutoCloseable {
         });
     }
 
+    void refresh(NiuAccount.Vehicle vehicle, Consumer<CloudTelemetry> received,
+                 Consumer<NiuAccount.Result> failure) {
+        if (state.state() != LoginSession.State.SIGNED_IN) throw new IllegalStateException("Sign in first");
+        account.readCloudTelemetry(vehicle, received, event -> {
+            if (event == NiuAccount.Result.EXPIRED || event == NiuAccount.Result.NOT_OWNER) close();
+            failure.accept(event);
+        });
+    }
+
     void selected(NiuAccount.Vehicle vehicle, BleSession link, Consumer<NiuAccount.Result> result) {
         if (state.state() != LoginSession.State.SIGNED_IN) throw new IllegalStateException("Sign in first");
         account.authenticate(vehicle, link, event -> {
@@ -273,7 +283,7 @@ final class OwnerExample implements AutoCloseable {
 ```
 
 1. `login` 在返回前清空临时密码数组。登录成功后只保留本次会话需要的令牌和车主车辆列表。当前账号的 `isMaster` 必须是布尔值 `true`。重复、共享、缺失车主标记的记录均不可选。
-2. 用户确认车辆和设备、应用完成通知订阅后，用 `connection.open(gatt, profile, events)` 创建 `link`，再调用 `selected(vehicle, link, result)`。此路径不要再调用 `link.authenticate(key)`。账号和连接须使用同一个 `Looper`。请求进行中请禁用重复操作。
+2. 仅读取[云端车况](#云端只读车况)时，选车后直接调用 `refresh`，跳过蓝牙步骤。需要蓝牙鉴权时，用户确认车辆和设备、应用完成通知订阅后，用 `connection.open(gatt, profile, events)` 创建 `link`，再调用 `selected(vehicle, link, result)`。此路径不要再调用 `link.authenticate(key)`。账号和连接须使用同一个 `Looper`。请求进行中请禁用重复操作。
 3. 组件再次核对车主列表，只为选定的车辆取钥。服务返回的蓝牙地址须与连接匹配，响应中如有序列号也须一致。临时密钥直接用于握手，用后清空字节数组。公开接口不返回原始令牌或密钥。组件与接入应用在同一进程中运行，请勿在网络拦截器中记录请求或响应。
 4. `AUTH_STARTED` 仅表示已发起握手，投屏仍须等待 `events` 收到 `AUTHENTICATED`。取消、退出或换号时调用示例的 `close()`，并关闭 `InstrumentConnection` 和应用持有的 GATT 连接。已发出的请求可能继续完成，组件会丢弃迟到的结果。
 
@@ -283,6 +293,45 @@ final class OwnerExample implements AutoCloseable {
 | `EXPIRED`、`NOT_OWNER` | 清除旧选择，重新登录并核对绑定。不要复用其他会话返回的车辆 |
 | `DEVICE_MISMATCH`、`BLE_UNAVAILABLE` | 关闭连接，重新核对设备、订阅状态和蓝牙权限 |
 | `INVALID_RESPONSE`、`UNAVAILABLE` | 检查网络及服务兼容性。请勿收集请求、响应、密码摘要或包含车辆标识的 URL |
+
+## 云端只读车况
+
+在 `OwnerExample.signIn` 成功回调中展示 `showChoices` 收到的列表，保留用户选中的 `Vehicle` 原对象。调用上例新增的 `refresh` 即可查询。仅需 `INTERNET` 权限，车况查询不会触发蓝牙连接或获取蓝牙密钥。
+
+```java
+import java.util.function.Consumer;
+import ridekit.android.CloudTelemetry;
+import ridekit.android.NiuAccount;
+
+final class CloudDashboard {
+    static void refresh(OwnerExample owner, NiuAccount.Vehicle selected,
+                        Consumer<String> show, Consumer<NiuAccount.Result> failure) {
+        owner.refresh(selected, data -> show.accept(
+                "电量 " + text(data.batteryPercent, "%")
+                + "   预计续航 " + text(data.estimatedRangeKm, " km")
+                + "\n前轮 " + text(data.frontPressureBar, " bar")
+                + "   " + text(data.frontTemperatureC, " °C")
+                + "\n后轮 " + text(data.rearPressureBar, " bar")
+                + "   " + text(data.rearTemperatureC, " °C")
+                + (data.unavailable.isEmpty() ? "" : "\n未取得 " + data.unavailable)), failure);
+    }
+
+    private static String text(CloudTelemetry.Reading<?> item, String unit) {
+        if (item == null) return "—";
+        String time = item.reportedAtMillis == null ? "时间未知"
+                : java.text.DateFormat.getDateTimeInstance().format(new java.util.Date(item.reportedAtMillis));
+        return item.value + unit + (item.referenceOnly ? "（参考）" : "") + " " + time;
+    }
+}
+```
+
+**权限与时序**　`readCloudTelemetry` 只接受本次登录返回的车主车辆。一次完整刷新先查询绑定列表，再依次请求整车、电池和轮胎报告，返回结果前再次核对绑定。全部使用当前账号的会话。共享车、归属不明、重复记录、其他会话的选车以及已解绑车辆均不可用。响应带有序列号时必须与选车一致。
+
+- 在创建 `NiuAccount` 的线程上调用，回调也在此线程执行。网络请求在后台运行。请在回调前禁用刷新和取钥按钮。重复提交会抛出 `IllegalStateException`。取消、退出或换号时调用 `close()`，旧请求的回调会被丢弃。
+- `Reading.value` 是读数，`source` 是 `VEHICLE`（整车）、`BATTERY`（电池）或 `TIRES`（传感器）。`reportedAtMillis` 是来源的毫秒时间戳，缺失或无效时为空。`referenceOnly` 标识连接异常或未确认的参考读数，不能据此判断新鲜度。
+- A 仓电量优先使用电池报告。充电时，整车报告在 30 分钟内且不早于有效的电池充电状态报告时，可优先采用该整车电量。续航优先取整车估算。压力从整车补充时使用整车时间，温度始终使用该轮传感器时间。明确未配对的车轮不返回读数。
+- 单项服务超时、返回 HTTP 404、5xx 或明确的空数据时，`unavailable` 列出相应来源。有其他可用读数时只回调一次 `received`。成功响应中缺失的字段为 `null`，不会补零或复用上次读数。
+- 没有可用数据时回调 `NO_DATA`，若有服务不可用则回调 `UNAVAILABLE`。遇到车辆不匹配、授权失败、限流、验证要求或无效响应时，整轮失败，已收到的部分数据也不会交付。切车或失败后请清空页面上的旧读数。
 
 ## 原车蓝牙只读车况
 
@@ -329,6 +378,8 @@ final class DisplayTelemetry {
 只读车况测试使用合成数据，覆盖两种通道、零值、负胎温、胎压字节序、电量越界和单项拒读。另用两台 Android 16 模拟器验证鉴权后读取、保活、回包先于写入回调、重复应答、读取超时、断线、取消和投屏互斥。尚未用实车验证读数单位和车型兼容性。
 
 `sh check.sh --android` 使用合成数据检查车主筛选、重复记录和归属变化，并验证鉴权、保活、应答顺序、校验和随机数匹配。另在两台 Android 16 模拟器间验证 EA52 鉴权后投屏、EA51 鉴权和保活，以及错误密钥、取消、断线和超时处理。未使用真实车辆、账号或密钥。
+
+`sh check.sh --android` 还会编译 [CloudTelemetryTest](src/androidTest/java/ridekit/android/CloudTelemetryTest.java)。该测试依赖 Android 系统的 JSON 实现，需在 Android 上运行。本项目已在模拟器上运行解析测试，并用模拟服务验证了账号隔离、解绑、序列号冲突、凭据失效、部分数据缺失和取消请求。
 
 在未声明联网权限的测试应用内用模拟服务验证了登录、选车、归属复核、取钥和蓝牙握手，也检查了令牌过期、换号、解绑、设备不匹配、取消及异常响应。
 
