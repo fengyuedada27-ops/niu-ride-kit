@@ -15,4 +15,8 @@
 
 根据 [Carwithin_NIU 的致谢](https://github.com/LuoJuly/Carwithin_NIU#致谢)，NX 仪表 Wi-Fi TCP 方案源自 [DestroyerNo18/Carwithin-NX2026pro5inch](https://github.com/DestroyerNo18/Carwithin-NX2026pro5inch)，原始框架来自 [xmz28/CarWithin](https://github.com/xmz28/CarWithin)。该项目还感谢 SakanaToT 分享时间戳与分片的实现思路，以及 [Xing08](https://github.com/loyekozej483-design/shoujiyibiao) 分享蓝牙图片投屏经验。这里列出这些相关工作，供读者追溯来源。本仓库的蓝牙图片组件从「电池仪表」Android 版拆出。
 
-[BaesTheorem/niu-kqi](https://github.com/BaesTheorem/niu-kqi) 提供了账号接口、蓝牙通信及寄存器字段的研究参考。以上参考项目未作为依赖打包。示例和测试均使用为本项目构造的数据。
+## 账号与蓝牙通信
+
+账号登录、绑定车辆列表和本人绑定车辆的蓝牙凭据获取参考了 [BaesTheorem/niu-kqi 的 niu_cloud.py](https://github.com/BaesTheorem/niu-kqi/blob/main/niu_cloud.py)（[MIT](https://github.com/BaesTheorem/niu-kqi/blob/main/LICENSE)，Copyright (c) 2026 Alex Hedtke）。该项目的蓝牙通信和寄存器字段研究也为「电池仪表」提供了参考。
+
+本仓库的 [NiuAccount](android/src/main/java/ridekit/android/NiuAccount.java) 从「电池仪表」Android 版的相应流程拆出并重写，增加了选车会话隔离、取钥前复核和当前连接匹配。以上参考项目未作为依赖打包。示例和测试均使用为本项目构造的数据。

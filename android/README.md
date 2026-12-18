@@ -1,6 +1,6 @@
 # 在 Android 接入登录表单、蓝牙通知、鉴权和仪表投屏
 
-[项目首页](../README.md) · [使用边界](../DISCLAIMER.md) · [登录弹窗](src/main/java/ridekit/android/LoginDialog.java) · [蓝牙通知](src/main/java/ridekit/android/BleNotifications.java) · [蓝牙鉴权](#蓝牙鉴权)
+[项目首页](../README.md) · [使用边界](../DISCLAIMER.md) · [登录弹窗](src/main/java/ridekit/android/LoginDialog.java) · [车主登录与取钥](#车主登录与取钥) · [蓝牙通知](src/main/java/ridekit/android/BleNotifications.java) · [蓝牙鉴权](#蓝牙鉴权)
 
 ## 构建
 
@@ -24,7 +24,7 @@ dependencies {
 
 ## 登录与退出
 
-`LoginDialog` 显示接入应用的名称。它检查空输入，提交期间禁止重复点击，支持失败后重试、取消和关闭。接入方实现 `LoginDialog.Submit` 并回传结果。表单本身没有网络请求。
+`LoginDialog` 显示接入应用的名称。它检查空输入，提交期间禁止重复点击，支持失败后重试、取消和关闭。接入方实现 `LoginDialog.Submit` 并回传结果。表单本身没有网络请求。需要用本人账号查询绑定车辆时，可直接使用下方的[车主登录示例](#车主登录与取钥)。
 
 ```java
 import android.app.Activity;
@@ -133,12 +133,16 @@ import ridekit.android.BleSession;
 final class InstrumentConnection extends BluetoothGattCallback implements AutoCloseable {
     private volatile BleSession session;
 
+    BleSession open(BluetoothGatt gatt, BleSession.Profile profile, Consumer<BleSession.Event> events) {
+        if (session != null) throw new IllegalStateException("Use a new connection");
+        session = new BleSession(gatt, profile, events);
+        return session;
+    }
+
     void authenticate(BluetoothGatt gatt, BleSession.Profile profile, byte[] temporaryKey,
                       Consumer<BleSession.Event> events) {
         try {
-            if (session != null) throw new IllegalStateException("Use a new connection");
-            session = new BleSession(gatt, profile, events);
-            session.authenticate(temporaryKey);
+            open(gatt, profile, events).authenticate(temporaryKey);
         } finally {
             if (temporaryKey != null) Arrays.fill(temporaryKey, (byte) 0);
         }
@@ -181,7 +185,7 @@ final class InstrumentConnection extends BluetoothGattCallback implements AutoCl
 
 ### 密钥和会话
 
-- 传入目标设备的 **16 字节蓝牙密钥**。接口只接收原始字节，不解析账号密码、十六进制字符串或 Base64 文本。接入方自行提供临时数组，示例会在方法退出时将其清空。请勿传入仍需复用的原始数组。
+- 自备密钥时，传入目标设备的 **16 字节蓝牙密钥**。`BleSession.authenticate` 只接收原始字节，不解析账号密码、十六进制字符串或 Base64 文本。接入方自行提供临时数组，示例会在方法退出时将其清空。请勿传入仍需复用的原始数组。
 - 组件在调用中同步生成首包，不保留传入数组。每次握手通过 [SecureRandom](https://developer.android.com/reference/java/security/SecureRandom) 生成新的随机数。会话材料只用于当前连接的校验和保活，不写入磁盘，也没有导出接口。
 - 关闭、失败或断线时清理组件持有的临时数组。加密提供程序可能持有自己的副本，见 [SecretKeySpec](https://developer.android.com/reference/javax/crypto/spec/SecretKeySpec)。清空数组无法保证进程内所有副本均已擦除。请勿记录密钥、鉴权帧或带有用户标识的日志。
 
@@ -202,6 +206,77 @@ final class InstrumentConnection extends BluetoothGattCallback implements AutoCl
 
 结束时先正常停止投屏，再调用 `close()`。关闭会话也会关闭它的写入器，关闭关联写入器也会结束该会话。组件不会替接入方断开或释放 `BluetoothGatt`，请由应用完成清理。
 
+## 车主登录与取钥
+
+可选的 [NiuAccount](src/main/java/ridekit/android/NiuAccount.java) 适配中国大陆账号服务。账号和密码由接入方提供。启用前请向用户说明将向小牛服务提交哪些数据，见[凭据保护说明](../DISCLAIMER.md)。在应用清单的 `<manifest>` 下增加 `<uses-permission android:name="android.permission.INTERNET" />`。仅使用表单或自备密钥时不需要这项权限。
+
+下例沿用上文的 `InstrumentConnection`。在主线程打开表单、展示车辆、处理选中项和关闭会话。网络请求在后台串行执行。用 `showChoices` 展示每个 `Vehicle.label()`，选择时保留原对象。列表为空时提示用户核对车主绑定关系。不要按名称匹配或默认选择第一辆车。
+
+```java
+import android.app.Activity;
+import java.util.List;
+import java.util.function.Consumer;
+import ridekit.LoginSession;
+import ridekit.android.BleSession;
+import ridekit.android.LoginDialog;
+import ridekit.android.NiuAccount;
+
+final class OwnerExample implements AutoCloseable {
+    private final LoginSession state = new LoginSession();
+    private LoginDialog dialog;
+    private NiuAccount account;
+
+    void signIn(Activity screen, Consumer<List<NiuAccount.Vehicle>> showChoices,
+                Consumer<NiuAccount.Result> failure) {
+        if (dialog != null || account != null) return;
+        dialog = LoginDialog.show(screen, state, (name, input, done) -> {
+            account = new NiuAccount();
+            account.login(name, input, event -> {
+                boolean ok = event == NiuAccount.Result.SIGNED_IN;
+                if (!ok) releaseAccount();
+                done.accept(ok);
+                if (!ok) failure.accept(event);
+            });
+        }, () -> {
+            dialog = null;
+            if (state.state() == LoginSession.State.SIGNED_IN) showChoices.accept(account.vehicles());
+            else releaseAccount();
+        });
+    }
+
+    void selected(NiuAccount.Vehicle vehicle, BleSession link, Consumer<NiuAccount.Result> result) {
+        if (state.state() != LoginSession.State.SIGNED_IN) throw new IllegalStateException("Sign in first");
+        account.authenticate(vehicle, link, event -> {
+            if (event == NiuAccount.Result.EXPIRED || event == NiuAccount.Result.NOT_OWNER) close();
+            result.accept(event);
+        });
+    }
+
+    private void releaseAccount() {
+        if (account != null) account.close();
+        account = null;
+    }
+
+    @Override public void close() {
+        state.logout();
+        if (dialog != null) dialog.close();
+        releaseAccount();
+    }
+}
+```
+
+1. `login` 在返回前清空临时密码数组。登录成功后只保留本次会话需要的令牌和车主车辆列表。当前账号的 `isMaster` 必须是布尔值 `true`。重复、共享、缺失车主标记的记录均不可选。
+2. 用户确认车辆和设备、应用完成通知订阅后，用 `connection.open(gatt, profile, events)` 创建 `link`，再调用 `selected(vehicle, link, result)`。此路径不要再调用 `link.authenticate(key)`。账号和连接须使用同一个 `Looper`。请求进行中请禁用重复操作。
+3. 组件再次核对车主列表，只为选定的车辆取钥。服务返回的蓝牙地址须与连接匹配，响应中如有序列号也须一致。临时密钥直接用于握手，用后清空字节数组。公开接口不返回原始令牌或密钥。组件与接入应用在同一进程中运行，请勿在网络拦截器中记录请求或响应。
+4. `AUTH_STARTED` 仅表示已发起握手，投屏仍须等待 `events` 收到 `AUTHENTICATED`。取消、退出或换号时调用示例的 `close()`，并关闭 `InstrumentConnection` 和应用持有的 GATT 连接。已发出的请求可能继续完成，组件会丢弃迟到的结果。
+
+| 结果 | 应用处理 |
+| --- | --- |
+| `LOGIN_REJECTED`、`VERIFICATION_REQUIRED`、`RATE_LIMITED` | 停止提交，提示用户核对账号、在原厂应用完成验证或稍后再试。组件不会自动重试 |
+| `EXPIRED`、`NOT_OWNER` | 清除旧选择，重新登录并核对绑定。不要复用其他会话返回的车辆 |
+| `DEVICE_MISMATCH`、`BLE_UNAVAILABLE` | 关闭连接，重新核对设备、订阅状态和蓝牙权限 |
+| `INVALID_RESPONSE`、`UNAVAILABLE` | 检查网络及服务兼容性。请勿收集请求、响应、密码摘要或包含车辆标识的 URL |
+
 ## 蓝牙投屏启停与图片写入
 
 在 EA52 连接上使用 [BleJpegWriter](src/main/java/ridekit/android/BleJpegWriter.java)。选择 `BleSession` 鉴权时，通过会话创建写入器。若应用自行完成鉴权和保活，仍可沿用直接构造方式，将回调转交独立写入器。`BleNotifications` 保持只读，不向外提供它持有的连接。
@@ -216,6 +291,8 @@ final class InstrumentConnection extends BluetoothGattCallback implements AutoCl
 
 `BleNotifications` 不会主动轮询或执行鉴权。对于只在认证或请求后返回数据的外设，建立蓝牙连接后仍可能没有读数。
 
-`sh check.sh --android` 使用临时生成的测试数据验证鉴权、保活、应答顺序、校验和随机数匹配。另在两台 Android 16 模拟器间验证 EA52 鉴权后投屏、EA51 鉴权和保活，以及错误密钥、取消、断线和超时处理。未使用真实车辆、账号或密钥。
+`sh check.sh --android` 使用合成数据检查车主筛选、重复记录和归属变化，并验证鉴权、保活、应答顺序、校验和随机数匹配。另在两台 Android 16 模拟器间验证 EA52 鉴权后投屏、EA51 鉴权和保活，以及错误密钥、取消、断线和超时处理。未使用真实车辆、账号或密钥。
 
-本次在 Android 16 模拟器上检查了登录表单的空输入、提交、失败重试、取消和迟到回调。两台模拟器间验证了扫描、订阅、两段通知合并、断线重连、取消重连、缺少权限和特征不匹配。模拟外设关闭再重开蓝牙时曾出现重连超时，建议重新扫描并由用户选择设备。以上检查使用合成数据，未验证具体车辆或厂商服务。
+在未声明联网权限的测试应用内用模拟服务验证了登录、选车、归属复核、取钥和蓝牙握手，也检查了令牌过期、换号、解绑、设备不匹配、取消及异常响应。
+
+在 Android 16 模拟器上检查了登录表单的空输入、提交、失败重试、取消和迟到回调。两台模拟器间验证了扫描、订阅、两段通知合并、断线重连、取消重连、缺少权限和特征不匹配。模拟外设关闭再重开蓝牙时曾出现重连超时，建议重新扫描并由用户选择设备。以上检查使用合成数据，未验证具体车辆或厂商服务。

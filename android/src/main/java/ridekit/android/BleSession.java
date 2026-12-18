@@ -72,10 +72,27 @@ public final class BleSession implements AutoCloseable {
         if (Looper.myLooper() != handler.getLooper()) throw new IllegalStateException("Use the session's Looper");
     }
 
+    boolean isClosed() {
+        checkThread();
+        return closed;
+    }
+
+    boolean canAuthenticate() {
+        return !isClosed() && handshake == null && images == null;
+    }
+
+    @SuppressLint("MissingPermission")
+    boolean matches(String address) {
+        checkThread();
+        String peer = gatt.getDevice().getAddress();
+        if (peer == null) return false;
+        String compact = address.replace(":", "");
+        return !compact.matches("0{12}|F{12}|020{10}") && compact.equalsIgnoreCase(peer.replace(":", ""));
+    }
+
     /** Consumes the 16 raw key bytes synchronously. The caller owns and clears the input array. */
     public void authenticate(byte[] key) {
-        checkThread();
-        if (closed || handshake != null || images != null) throw new IllegalStateException("Session already used");
+        if (!canAuthenticate()) throw new IllegalStateException("Session already used");
         if (key == null || key.length != 16) throw new IllegalArgumentException("Expected 16 key bytes");
         try {
             handshake = new BleHandshake(profile == Profile.EA51);

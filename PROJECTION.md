@@ -10,7 +10,7 @@
 
 [构建两个 JAR 并声明蓝牙权限](android/README.md)。接入方需要一个用户已确认、已授权的 EA52 连接。完成服务发现、MTU 协商和通知订阅后，按已有的鉴权方式选择一种接入路径。
 
-- **由本库鉴权**　按 [BleSession 示例](android/README.md#蓝牙鉴权)传入密钥。收到 `AUTHENTICATED` 后调用 `session.projection(mtu, results)`，把所有 GATT 回调只转发给 `session`。保活应答与投屏会串行写入。跳过下面的直接构造示例。
+- **由本库鉴权**　按 [BleSession 示例](android/README.md#蓝牙鉴权)传入自备密钥，或让[车主登录组件](android/README.md#车主登录与取钥)为所选车辆取钥并发起握手。收到 `AUTHENTICATED` 后调用 `session.projection(mtu, results)`，把所有 GATT 回调只转发给 `session`。保活应答与投屏会串行写入。跳过下面的直接构造示例。
 - **由应用鉴权**　如果应用已完成鉴权，按下方示例直接创建 [BleJpegWriter](android/src/main/java/ridekit/android/BleJpegWriter.java)，由应用负责保活。不要在同一连接上同时创建两种写入器。
 
 `BleNotifications` 只订阅通知。EA51 的支持范围限于鉴权与保活，无法创建投屏写入器。
