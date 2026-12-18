@@ -6,43 +6,86 @@
 
 ## 蓝牙图片
 
-[InstrumentJpeg](android/src/main/java/ridekit/android/InstrumentJpeg.java) 把 **345 × 255** 的 Android 位图压缩为 JPEG。按 78、64、52、42、34 依次尝试质量档位，结果不超过 6000 字节时提前停止。高细节图片在最低档仍可能超过目标。若仪表限制图片大小，请减少细节并再次检查字节数。
+### Android 直接写入
 
-[BleJpegTransfer](src/main/java/ridekit/BleJpegTransfer.java) 每个实例处理一张图片。已有 JPEG 时可直接使用 Java 核心库，调用方自行核对尺寸。构造函数仅检查图片首尾标记和分包边界。传入实际协商的 ATT MTU（26 至 517），不要用请求值代替。默认 MTU 23 无法容纳元数据包。
+[构建两个 JAR 并声明蓝牙权限](android/README.md)。接入方需要一个用户已确认、已授权且处于收图状态的 EA52 连接。完成服务发现、MTU 协商和通知订阅后再创建 [BleJpegWriter](android/src/main/java/ridekit/android/BleJpegWriter.java)。它不建立连接，不启动导航，也不执行鉴权。仅用 `BleNotifications` 订阅车况无法满足这些条件。
 
-下面用 `offer` 表示已有的明文图片写入通道。只有通道接受当前包时才返回 `true`。这里的 `BleNotifications` 组件只接收通知，不能用作写入通道。
+写入器固定匹配 EA52 服务及其通知、写入特征，要求支持 Notify、Write 和 Write Without Response。传入 `onMtuChanged` 成功返回的实际 MTU（26 至 517）。默认值 23 无法容纳元数据包。连接不匹配或 MTU 越界时，构造函数抛出 `IllegalArgumentException`。
+
+把下面的转发逻辑合入接入方现有的 [BluetoothGattCallback](https://developer.android.com/reference/android/bluetooth/BluetoothGattCallback)。每次连接使用独立实例。将创建、发送、结果处理和关闭放在同一个带 `Looper` 的线程上。位图在调用时同步压缩，连续投屏建议用 `HandlerThread`。系统回调可以从其他线程转发。
 
 ```java
+import android.bluetooth.BluetoothGatt;
+import android.bluetooth.BluetoothGattCallback;
+import android.bluetooth.BluetoothGattCharacteristic;
+import android.bluetooth.BluetoothProfile;
 import android.graphics.Bitmap;
-import java.util.function.Predicate;
-import ridekit.BleJpegTransfer;
-import ridekit.android.InstrumentJpeg;
+import android.os.Build;
+import java.util.function.Consumer;
+import ridekit.android.BleJpegWriter;
 
-final class ImageTransfer {
-    final BleJpegTransfer tx;
+final class ImageTransfer extends BluetoothGattCallback {
+    private volatile BleJpegWriter writer;
 
-    ImageTransfer(Bitmap bitmap, int negotiatedMtu) {
-        tx = new BleJpegTransfer(InstrumentJpeg.encode(bitmap), negotiatedMtu);
+    void ready(BluetoothGatt gatt, int mtu, Consumer<BleJpegWriter.Result> result) {
+        writer = new BleJpegWriter(gatt, mtu, result);
     }
 
-    boolean sendNext(Predicate<byte[]> offer) {
-        if (tx.awaitingAck() || tx.stage() == BleJpegTransfer.Stage.COMPLETE
-                || tx.stage() == BleJpegTransfer.Stage.REJECTED) return false;
-        if (!offer.test(tx.packet())) return false;
-        tx.submitted();
-        return true;
+    boolean send(Bitmap image) {
+        return writer.send(image);
     }
 
-    BleJpegTransfer.Ack onReply(byte[] completeFrame) {
-        return tx.acknowledge(completeFrame);
+    @Override public void onCharacteristicWrite(BluetoothGatt gatt,
+            BluetoothGattCharacteristic channel, int status) {
+        if (writer != null) writer.onCharacteristicWrite(gatt, channel, status);
+    }
+
+    @Override public void onCharacteristicChanged(BluetoothGatt gatt,
+            BluetoothGattCharacteristic channel, byte[] value) {
+        if (writer != null) writer.onCharacteristicChanged(gatt, channel, value);
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override public void onCharacteristicChanged(BluetoothGatt gatt,
+            BluetoothGattCharacteristic channel) {
+        if (Build.VERSION.SDK_INT < 33) onCharacteristicChanged(gatt, channel, channel.getValue());
+    }
+
+    @Override public void onConnectionStateChange(BluetoothGatt gatt, int status, int state) {
+        if (writer != null && (status != BluetoothGatt.GATT_SUCCESS
+                || state == BluetoothProfile.STATE_DISCONNECTED)) writer.onDisconnected(gatt);
+    }
+
+    @Override public void onServiceChanged(BluetoothGatt gatt) {
+        if (writer != null) writer.onDisconnected(gatt);
+    }
+
+    void stop() {
+        if (writer != null) writer.close();
     }
 }
 ```
 
-1. 在同一队列处理发送和回执。通道可写时调用一次 `sendNext`。写入未被接受时保留原包，等待下一次可写通知。
-2. 准备包和元数据包各等一次回执。进入图片阶段后依次提交 `tx.chunkCount()` 个分包，仅在最后一包提交后等待图片回执。
-3. 回执分段或合并到达时，先由接入方还原成完整单帧，再逐帧调用 `onReply`。`NEXT` 表示可继续发送，`COMPLETE` 表示本张已确认，`REJECTED` 表示本张失败。`IGNORED` 表示无关、过期或校验失败，保留原超时期限。
-4. 接入方负责节流和超时。原应用采用约 20 毫秒的图片分包间隔，等待回执 4 秒，发送停滞 6 秒后结束。断开、超时或异步写入失败时丢弃该实例和未完成的回执，避免不同图片的回执混用。
+1. 连接就绪后调用一次 `ready`。此时不应有其他待完成的 GATT 操作。发送期间由写入器独占该连接的操作队列，避免错误归属其他操作的回调。
+2. 用 `send` 提交一张 **345 × 255** 位图。尺寸错误会抛出 `IllegalArgumentException`。返回 `false` 表示忙，本次画面不会排队，也不会产生结果回调。返回 `true` 后等待 `result`，不要循环重试。
+3. 写入器只发送准备包、元数据包和 JPEG 分片。准备包、元数据包和末片使用带响应写入，需同时收到系统写入成功和仪表回执，两者顺序不限。中间分片使用无响应写入，等系统写入回调成功后约 20 毫秒再发下一片。
+4. Android 13 及以上通过[带字节数组的写入接口](https://developer.android.com/reference/android/bluetooth/BluetoothGatt)提交，仅在系统明确返回忙时重试。旧版接口返回 `false` 时也会重试。每次间隔 40 毫秒，最多重试两次。已提交的包不会自动重发。
+
+| 结果 | 处理 |
+| --- | --- |
+| `CONFIRMED` | 仪表确认收到整张图片。可发送下一张，回执无法证明画面已上屏 |
+| `REJECTED` | 仪表未接受本张图片。检查仪表模式和图片大小，再决定是否提交新图 |
+| `WRITE_TIMEOUT` / `ACK_TIMEOUT` | 单包等待系统写入结果超过 3.5 秒，或本阶段等待有效仪表回执超过 4 秒。无关或损坏的回执不会延长等待 |
+| `WRITE_FAILED` / `PERMISSION` / `DISCONNECTED` | 写入失败、缺少连接权限、连接断开或服务已失效。检查权限和连接状态 |
+| `CANCELLED` | 主动调用 `stop()` 取消了未完成的图片 |
+
+除确认和拒绝外，其他结果均会关闭写入器。关闭后继续 `send` 会抛出 `IllegalStateException`。先停止供图并调用 `stop()`，再由接入方释放 GATT 连接。超时、写入失败或掉线后使用新连接和新写入器，避免上一条连接的延迟回调影响下一张图。
+
+### 只处理图片数据
+
+- [InstrumentJpeg](android/src/main/java/ridekit/android/InstrumentJpeg.java) 按 78、64、52、42、34 依次尝试 JPEG 质量档位，结果不超过 6000 字节时提前停止。高细节图片在最低档仍可能超过目标。
+- 已有 JPEG 时可以单独使用 Java 类 [BleJpegTransfer](src/main/java/ridekit/BleJpegTransfer.java)，每张图片创建一个实例并自行核对尺寸。`packet()` 获取下一包，`needsWriteResponse()` 指示写入方式。只有传输层接受当前包后才调用一次 `submitted()`。
+- `awaitingAck()` 为真时等待回执。用 `appendAck` 输入分段或合并到达的通知，或用 `acknowledge` 输入完整单帧。`NEXT` 允许进入下一阶段，`COMPLETE` 和 `REJECTED` 结束本张，`IGNORED` 保留原超时期限。单用 Java 类时，节流、超时和传输均由调用方负责。
 
 ## Wi-Fi 视频
 
@@ -83,4 +126,8 @@ final class PreviewOutput {
 
 ## 验证范围
 
-在仓库根目录运行 `sh check.sh --android` 可构建两个 JAR 并检查蓝牙分包、回执、校验和边界。位图压缩另在 Android 模拟器上用合成图验证。在 Mac 上运行 `xcrun swift test --disable-xctest` 可验证编码、回包解析，以及两种仪表模式的本机 TCP 会话。测试无需连接车辆。拆分后的代码尚未做实车验证。
+在仓库根目录运行 `sh check.sh --android` 可构建两个 JAR 并检查蓝牙分包、写入方式、分段回执、校验和边界。脚本不会发起蓝牙连接。
+
+另在两台 Android 16 模拟器之间用系统 GATT 接口连续发送两张合成图片。协商 MTU 为 517，每张 JPEG 为 7425 字节，分成 16 个图片分片，连同准备和元数据共 18 次写入。接收端解码并逐字节比对通过。另用模拟断线和回调注入检查拒绝、取消、写入失败、写入超时和回执超时。旧版 Android 写入接口尚未在设备上验证。
+
+在 Mac 上运行 `xcrun swift test --disable-xctest` 可验证编码、回包解析，以及两种仪表模式的本机 TCP 会话。拆分后的代码尚未做实车验证。

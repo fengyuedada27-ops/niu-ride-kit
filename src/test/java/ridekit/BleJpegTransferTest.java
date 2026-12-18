@@ -15,9 +15,10 @@ public final class BleJpegTransferTest {
     public static void main(String[] args) throws IOException {
         byte[] image = syntheticJpeg();
         for (int mtu : new int[]{26, 64, 185, 247, 512, 517}) checkTransfer(image, mtu);
+        checkNotificationStream(image);
         checkRejection(image);
         checkBounds(image);
-        System.out.println("3 BLE JPEG checks passed");
+        System.out.println("4 BLE JPEG checks passed");
     }
 
     private static void check(boolean ok, String message) {
@@ -70,6 +71,7 @@ public final class BleJpegTransferTest {
         check(count == 1 + (image.length - 1) / Math.min(494, mtu - 18), "Wrong count");
         byte[] prepare = reply(1, 0, null);
         check(tx.acknowledge(prepare) == Ack.IGNORED, "Accepted early reply");
+        check(tx.needsWriteResponse(), "Preparation requires a write response");
         var header = packet(tx, 1, mtu);
         int total = 0;
         for (byte b : image) total += b & 255;
@@ -80,6 +82,7 @@ public final class BleJpegTransferTest {
         bad[bad.length - 2] ^= 1;
         check(tx.acknowledge(bad) == Ack.IGNORED && tx.awaitingAck(), "Corrupt reply accepted");
         check(tx.acknowledge(prepare) == Ack.NEXT && tx.stage() == Stage.METADATA, "Prepare ack");
+        check(tx.needsWriteResponse(), "Metadata requires a write response");
         var meta = packet(tx, 2, mtu);
         check(meta.getShort() == 0x0101 && meta.getShort() == 345 && meta.getShort() == 255
                 && meta.getInt() == image.length && meta.getInt() == 0x10000, "Metadata");
@@ -88,6 +91,7 @@ public final class BleJpegTransferTest {
         check(tx.acknowledge(reply(2, null, null)) == Ack.NEXT, "Metadata ack");
         var recovered = new ByteArrayOutputStream();
         for (int i = 0; i < count; i++) {
+            check(tx.needsWriteResponse() == (i == count - 1), "Wrong fragment write type");
             var chunk = packet(tx, 3, mtu);
             check(chunk.getInt() == i && chunk.getShort() == chunk.remaining(), "Chunk layout");
             recovered.write(chunk.array(), chunk.position(), chunk.remaining());
@@ -99,6 +103,33 @@ public final class BleJpegTransferTest {
         byte[] last = mtu == 26 ? reply(3, 0, null) : reply(3, 0, count - 1);
         check(tx.acknowledge(last) == Ack.COMPLETE && tx.stage() == Stage.COMPLETE, "Completion");
         check(tx.acknowledge(last) == Ack.IGNORED, "Duplicate completion");
+    }
+
+    private static void checkNotificationStream(byte[] image) {
+        byte[] prepare = reply(1, 0, null);
+        byte[] meta = reply(2, 0, null);
+        byte[] damaged = prepare.clone();
+        damaged[damaged.length - 2] ^= 1;
+        for (int split = 1; split < prepare.length; split++) {
+            var tx = new BleJpegTransfer(image, 185);
+            tx.submitted();
+            var input = new ByteArrayOutputStream();
+            input.writeBytes(new byte[]{0x5a, 0x5a, (byte) 0xa5, 0, (byte) 0xff});
+            input.writeBytes(damaged);
+            input.write(prepare, 0, split);
+            check(tx.appendAck(input.toByteArray()) == Ack.IGNORED && tx.awaitingAck(), "Partial reply accepted");
+            input.reset();
+            input.write(prepare, split, prepare.length - split);
+            input.writeBytes(meta);
+            check(tx.appendAck(input.toByteArray()) == Ack.NEXT, "Split response lost");
+            tx.submitted();
+            check(tx.appendAck(prepare) == Ack.IGNORED && tx.awaitingAck(), "Stale response advanced stage");
+            check(tx.appendAck(meta) == Ack.NEXT, "Metadata response lost");
+            while (!tx.awaitingAck()) tx.submitted();
+            byte[] last = reply(3, 0, tx.chunkCount() - 1);
+            check(tx.appendAck(Arrays.copyOf(last, 23)) == Ack.IGNORED, "Short final reply accepted");
+            check(tx.appendAck(Arrays.copyOfRange(last, 23, last.length)) == Ack.COMPLETE, "Final response lost");
+        }
     }
 
     private static void checkRejection(byte[] image) {

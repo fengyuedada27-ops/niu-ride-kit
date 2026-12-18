@@ -2,6 +2,7 @@
 package ridekit;
 
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 
 /**
  * One 345 x 255 JPEG for a compatible unencrypted instrument image channel.
@@ -18,6 +19,8 @@ public final class BleJpegTransfer {
     private Stage stage = Stage.PREPARE;
     private int index;
     private boolean awaitingAck;
+    private final byte[] reply = new byte[27];
+    private int buffered;
 
     /**
      * Supply a complete JPEG at the required dimensions and the negotiated ATT MTU.
@@ -42,6 +45,12 @@ public final class BleJpegTransfer {
     public Stage stage() { return stage; }
     public boolean awaitingAck() { return awaitingAck; }
     public int chunkCount() { return count; }
+
+    /** Preparation, metadata and the last fragment use an ATT write with response. */
+    public boolean needsWriteResponse() {
+        requireReady();
+        return stage != Stage.IMAGE || index == count - 1;
+    }
 
     /** Returns a fresh copy of the next packet. A failed submission does not consume it. */
     public byte[] packet() {
@@ -71,9 +80,9 @@ public final class BleJpegTransfer {
 
     /** Call once after the transport accepts the current packet. */
     public void submitted() {
-        requireReady();
+        awaitingAck = needsWriteResponse();
         if (stage == Stage.IMAGE) index++;
-        awaitingAck = stage != Stage.IMAGE || index == count;
+        buffered = 0;
     }
 
     private void requireReady() {
@@ -86,6 +95,30 @@ public final class BleJpegTransfer {
         int sum = 0;
         for (int i = 0; i < frame.length - 2; i++) sum += frame[i] & 255;
         return (byte) sum;
+    }
+
+    /**
+     * Feed notifications from the selected image channel, including split replies.
+     * At most one stage can be acknowledged per submission. Never carry surplus
+     * bytes into a stage whose final packet has not yet been sent.
+     */
+    public Ack appendAck(byte[] bytes) {
+        if (!awaitingAck || bytes == null) return Ack.IGNORED;
+        for (byte b : bytes) {
+            if (buffered == 0 && b != 0x5a) continue;
+            reply[buffered++] = b;
+            if ((buffered == 2 && b != (byte) 0xa5) || (buffered == 3 && b != 0)
+                    || (buffered == 4 && (b < 5 || b > reply.length - 4))) {
+                buffered = b == 0x5a ? 1 : 0;
+                continue;
+            }
+            if (buffered >= 4 && buffered == 4 + reply[3]) {
+                Ack result = acknowledge(Arrays.copyOf(reply, buffered));
+                buffered = 0;
+                if (result != Ack.IGNORED) return result;
+            }
+        }
+        return Ack.IGNORED;
     }
 
     /** Accepts a complete image acknowledgement, including its envelope and checksum. */
