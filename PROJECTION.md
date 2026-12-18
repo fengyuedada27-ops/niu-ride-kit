@@ -4,15 +4,15 @@
 
 先在应用里绘制一张不含敏感信息的画面。蓝牙一次传一张 JPEG，Wi-Fi 连续发送 H.264 视频。两种方式都需要用户确认目标设备，组件不会自动截屏、配对或切换网络。
 
-## 蓝牙图片
+## 蓝牙投屏
 
-### Android 直接写入
+### Android 连接准备
 
-[构建两个 JAR 并声明蓝牙权限](android/README.md)。接入方需要一个用户已确认、已授权且处于收图状态的 EA52 连接。完成服务发现、MTU 协商和通知订阅后再创建 [BleJpegWriter](android/src/main/java/ridekit/android/BleJpegWriter.java)。它不建立连接，不启动导航，也不执行鉴权。仅用 `BleNotifications` 订阅车况无法满足这些条件。
+[构建两个 JAR 并声明蓝牙权限](android/README.md)。接入方需要一个用户已确认、已授权的 EA52 连接。完成服务发现、MTU 协商和通知订阅后再创建 [BleJpegWriter](android/src/main/java/ridekit/android/BleJpegWriter.java)。它可以切换仪表投屏模式，不建立连接、不执行鉴权，也不发送路线或转向提示。仅用 `BleNotifications` 订阅车况无法满足这些条件。
 
 写入器固定匹配 EA52 服务及其通知、写入特征，要求支持 Notify、Write 和 Write Without Response。传入 `onMtuChanged` 成功返回的实际 MTU（26 至 517）。默认值 23 无法容纳元数据包。连接不匹配或 MTU 越界时，构造函数抛出 `IllegalArgumentException`。
 
-把下面的转发逻辑合入接入方现有的 [BluetoothGattCallback](https://developer.android.com/reference/android/bluetooth/BluetoothGattCallback)。每次连接使用独立实例。将创建、发送、结果处理和关闭放在同一个带 `Looper` 的线程上。位图在调用时同步压缩，连续投屏建议用 `HandlerThread`。系统回调可以从其他线程转发。
+把下面的转发逻辑合入接入方现有的 [BluetoothGattCallback](https://developer.android.com/reference/android/bluetooth/BluetoothGattCallback)。每次连接使用独立实例。将创建、启停、发送、结果处理和关闭放在同一个带 `Looper` 的线程上。位图在调用时同步压缩，连续投屏建议用 `HandlerThread`。系统回调可以从其他线程转发。
 
 ```java
 import android.bluetooth.BluetoothGatt;
@@ -24,15 +24,23 @@ import android.os.Build;
 import java.util.function.Consumer;
 import ridekit.android.BleJpegWriter;
 
-final class ImageTransfer extends BluetoothGattCallback {
+final class ImageTransfer extends BluetoothGattCallback implements AutoCloseable {
     private volatile BleJpegWriter writer;
 
     void ready(BluetoothGatt gatt, int mtu, Consumer<BleJpegWriter.Result> result) {
         writer = new BleJpegWriter(gatt, mtu, result);
     }
 
+    boolean start() {
+        return writer.startProjection();
+    }
+
     boolean send(Bitmap image) {
         return writer.send(image);
+    }
+
+    boolean stop() {
+        return writer.stopProjection();
     }
 
     @Override public void onCharacteristicWrite(BluetoothGatt gatt,
@@ -60,26 +68,44 @@ final class ImageTransfer extends BluetoothGattCallback {
         if (writer != null) writer.onDisconnected(gatt);
     }
 
-    void stop() {
+    @Override public void close() {
         if (writer != null) writer.close();
     }
 }
 ```
 
-1. 连接就绪后调用一次 `ready`。此时不应有其他待完成的 GATT 操作。发送期间由写入器独占该连接的操作队列，避免错误归属其他操作的回调。
-2. 用 `send` 提交一张 **345 × 255** 位图。尺寸错误会抛出 `IllegalArgumentException`。返回 `false` 表示忙，本次画面不会排队，也不会产生结果回调。返回 `true` 后等待 `result`，不要循环重试。
-3. 写入器只发送准备包、元数据包和 JPEG 分片。准备包、元数据包和末片使用带响应写入，需同时收到系统写入成功和仪表回执，两者顺序不限。中间分片使用无响应写入，等系统写入回调成功后约 20 毫秒再发下一片。
-4. Android 13 及以上通过[带字节数组的写入接口](https://developer.android.com/reference/android/bluetooth/BluetoothGatt)提交，仅在系统明确返回忙时重试。旧版接口返回 `false` 时也会重试。每次间隔 40 毫秒，最多重试两次。已提交的包不会自动重发。
+### 启动、发图和停止
+
+1. **连接就绪**　调用一次示例的 `ready` 并提供 `result` 回调。确认其他 GATT 操作已完成。启停和发图期间让写入器独占该连接的操作队列，避免把别的操作的写入结果当成本次回调。
+2. **进入投屏**　用户确认后调用 `start()`。启动包写入成功后，写入器留出约 320 毫秒让仪表切换模式。收到 `PROJECTION_READY` 再供图。重复启动或正在发图时调用启动方法会返回 `false`。
+3. **发送图片**　用 `send` 提交一张 **345 × 255** 位图。尺寸错误会抛出 `IllegalArgumentException`。忙碌、正在切换模式或已停止时返回 `false`，本次图片不会排队，也不会产生回调。返回 `true` 后等待图片结果。
+4. **退出投屏**　先停止供图，再调用 `stop()`。尚未提交的启动包会被直接取消。若有图片未完成，写入器丢弃剩余分片并回调 `CANCELLED`。已提交给 Android 的写入仍需等系统回调，随后依次发送退出和显示复位两个固定包。停止过程中无需等图片回执。
+5. **释放或重启**　等 `PROJECTION_STOPPED` 再调用 `close()` 并释放 GATT，或在原连接上重新调用 `start()`。直接 `close()` 只取消本地工作，不发送退出包。不要在 `stop()` 后立即关闭连接。
+
+`stopProjection()` 只处理当前写入器发起的投屏。重复停止或未启动时返回 `false`，不会产生新的回调。停止尚未提交的启动任务时，`PROJECTION_STOPPED` 可能在调用返回前触发。停止传图时，`CANCELLED` 只对应被取消的图片，仍需等待停止结果。
+
+**兼容已有用法**　如果应用自己负责启停且仪表已经可以收图，创建写入器后继续直接调用 `send` 即可。这个路径不会自动切换显示模式。原有 `Result` 枚举新增两个投屏事件，使用穷举式 `switch` 的调用方请补齐对应分支。
+
+### 写入与回执
+
+投屏启停使用[固定报文](android/src/main/java/ridekit/android/ProjectionStep.java)和带响应的 GATT 写入。现有协议的通用写入回执无法唯一对应某次启停，组件仅报告本地写入流程，不判断屏幕当前显示的内容。
+
+图片的准备包、元数据包和末片使用带响应写入，需同时收到系统写入成功和仪表图片回执，两者顺序不限。中间分片使用无响应写入，等系统写入回调成功后约 20 毫秒再发下一片。
+
+Android 13 及以上通过[带字节数组的写入接口](https://developer.android.com/reference/android/bluetooth/BluetoothGatt)提交，仅在系统明确返回忙时重试。旧版接口返回 `false` 时也会重试。每次间隔 40 毫秒，最多重试两次。已提交的包不会自动重发。
 
 | 结果 | 处理 |
 | --- | --- |
+| `PROJECTION_READY` | 启动包写入成功，切换等待结束，可以供图 |
+| `PROJECTION_STOPPED` | 退出和显示复位写入完成，或启动包在提交前已取消 |
 | `CONFIRMED` | 仪表确认收到整张图片。可发送下一张，回执无法证明画面已上屏 |
 | `REJECTED` | 仪表未接受本张图片。检查仪表模式和图片大小，再决定是否提交新图 |
-| `WRITE_TIMEOUT` / `ACK_TIMEOUT` | 单包等待系统写入结果超过 3.5 秒，或本阶段等待有效仪表回执超过 4 秒。无关或损坏的回执不会延长等待 |
+| `ACK_TIMEOUT` | 等待有效图片回执超过 4 秒。若由写入器启动，请停止供图并调用 `stopProjection()` 收尾。只发图片的旧用法会直接关闭写入器 |
+| `WRITE_TIMEOUT` | 单包等待系统写入结果超过 3.5 秒。当前写入状态不明，停止后续写入 |
 | `WRITE_FAILED` / `PERMISSION` / `DISCONNECTED` | 写入失败、缺少连接权限、连接断开或服务已失效。检查权限和连接状态 |
-| `CANCELLED` | 主动调用 `stop()` 取消了未完成的图片 |
+| `CANCELLED` | 停止投屏取消了未完成的图片，或 `close()` 取消了本地任务 |
 
-除确认和拒绝外，其他结果均会关闭写入器。关闭后继续 `send` 会抛出 `IllegalStateException`。先停止供图并调用 `stop()`，再由接入方释放 GATT 连接。超时、写入失败或掉线后使用新连接和新写入器，避免上一条连接的延迟回调影响下一张图。
+写入失败、写入超时、缺少权限或断线会关闭写入器。此时不要等待 `PROJECTION_STOPPED`，请释放连接并核对仪表实际状态。关闭后继续启停或发图会抛出 `IllegalStateException`。恢复时使用新连接和新写入器，避免上一条连接的延迟回调影响下一次投屏。
 
 ### 只处理图片数据
 
@@ -126,8 +152,8 @@ final class PreviewOutput {
 
 ## 验证范围
 
-在仓库根目录运行 `sh check.sh --android` 可构建两个 JAR 并检查蓝牙分包、写入方式、分段回执、校验和边界。脚本不会发起蓝牙连接。
+在仓库根目录运行 `sh check.sh --android` 可构建两个 JAR 并检查投屏启停顺序、固定报文、蓝牙分包、写入方式、分段回执和校验。脚本不会发起蓝牙连接。
 
-另在两台 Android 16 模拟器之间用系统 GATT 接口连续发送两张合成图片。协商 MTU 为 517，每张 JPEG 为 7425 字节，分成 16 个图片分片，连同准备和元数据共 18 次写入。接收端解码并逐字节比对通过。另用模拟断线和回调注入检查拒绝、取消、写入失败、写入超时和回执超时。旧版 Android 写入接口尚未在设备上验证。
+另在两台 Android 16 模拟器之间用系统 GATT 接口启动投屏、连续发送两张合成图片并停止。协商 MTU 为 517，每张 JPEG 为 7425 字节，分成 16 个图片分片。每张图片连同准备和元数据共 18 次写入，加上启动、退出和显示复位，接收端共收到 39 次写入，图片解码及逐字节比对通过。另验证了启动中停止、传图中停止、重新启动、只发图、断线、写入失败和超时。旧版 Android 写入接口尚未在设备上验证。
 
 在 Mac 上运行 `xcrun swift test --disable-xctest` 可验证编码、回包解析，以及两种仪表模式的本机 TCP 会话。拆分后的代码尚未做实车验证。

@@ -1,4 +1,4 @@
-# 在 Android 接入登录表单、蓝牙通知和投屏图片写入
+# 在 Android 接入登录表单、蓝牙通知和仪表投屏
 
 [项目首页](../README.md) · [使用边界](../DISCLAIMER.md) · [登录弹窗](src/main/java/ridekit/android/LoginDialog.java) · [蓝牙通知](src/main/java/ridekit/android/BleNotifications.java)
 
@@ -113,11 +113,13 @@ final class StatusStream {
 3. 进入 `LISTENING` 后接收通知。每次连接从建立到订阅最多等 12 秒。允许重连时，每次显式连接最多再尝试两次，分别等待 2 秒和 4 秒。权限不足、通道不符或订阅失败时直接结束。
 4. 页面停止显示或用户断开时调用 `link.close()`，取消扫描、连接和待执行的重连。下次可重新扫描。不同连接的残留分包不能混用。
 
-## 蓝牙投屏图片写入
+## 蓝牙投屏启停与图片写入
 
-已有可接收图片的 EA52 连接时，使用独立的 [BleJpegWriter](src/main/java/ridekit/android/BleJpegWriter.java)。Android 12 及以上需要 `BLUETOOTH_CONNECT`。接入方完成服务发现、MTU 协商和通知订阅，并把当前连接的写入结果、通知和断线事件转交写入器。`BleNotifications` 保持只读，不向外提供它持有的连接。
+在已获授权的 EA52 连接上使用独立的 [BleJpegWriter](src/main/java/ridekit/android/BleJpegWriter.java)。Android 12 及以上需要 `BLUETOOTH_CONNECT`。接入方完成服务发现、MTU 协商和通知订阅，并把当前连接的写入结果、通知和断线事件转交写入器。`BleNotifications` 保持只读，不向外提供它持有的连接。
 
-`send(bitmap)` 接受一张 345 × 255 的位图，内部调用 [InstrumentJpeg](src/main/java/ridekit/android/InstrumentJpeg.java) 和 [BleJpegTransfer](../src/main/java/ridekit/BleJpegTransfer.java)。同一时间只发一张，忙时丢弃新图。退出时先关闭写入器，再由接入方释放连接。完整回调示例和失败处理见[投屏接入指南](../PROJECTION.md)。
+调用 `startProjection()` 后等 `PROJECTION_READY`。`send(bitmap)` 接受一张 345 × 255 的位图，内部调用 [InstrumentJpeg](src/main/java/ridekit/android/InstrumentJpeg.java) 和 [BleJpegTransfer](../src/main/java/ridekit/BleJpegTransfer.java)。同一时间只发一张，忙时丢弃新图。
+
+退出时先停止供图，调用 `stopProjection()`，等 `PROJECTION_STOPPED` 后再关闭写入器和释放连接。直接 `close()` 不会发送退出报文。已由应用管理启停时仍可只使用 `send`。完整回调示例和失败处理见[投屏接入指南](../PROJECTION.md)。
 
 ## 数据限制与验证
 

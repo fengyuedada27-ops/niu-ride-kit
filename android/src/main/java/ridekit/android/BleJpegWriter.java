@@ -19,12 +19,13 @@ import ridekit.BleJpegTransfer;
 /**
  * Sends one rendered image at a time on an existing, authorized EA52 connection.
  * The host owns service discovery, notifications, MTU negotiation and disconnection.
- * Use a single Looper for construction, send and close. Forward GATT events from any thread.
- * Do not issue other GATT operations while a frame is outstanding.
+ * Use one Looper for construction, start, send, stop and close. Forward GATT events from any thread.
+ * Keep GATT writes exclusive until the current operation finishes.
  */
 public final class BleJpegWriter implements AutoCloseable {
     public enum Result {
-        CONFIRMED, REJECTED, PERMISSION, WRITE_FAILED, WRITE_TIMEOUT, ACK_TIMEOUT, DISCONNECTED, CANCELLED
+        CONFIRMED, REJECTED, PERMISSION, WRITE_FAILED, WRITE_TIMEOUT, ACK_TIMEOUT, DISCONNECTED, CANCELLED,
+        PROJECTION_READY, PROJECTION_STOPPED
     }
 
     private static final UUID SERVICE = UUID.fromString("8ec94e30-f315-4f60-9fb8-838830daea52");
@@ -37,12 +38,15 @@ public final class BleJpegWriter implements AutoCloseable {
     private final Handler handler;
     private final Consumer<Result> listener;
     private volatile BleJpegTransfer active;
-    private boolean closed, inFlight, withResponse;
+    private volatile byte[] inFlight;
+    private ProjectionStep step = ProjectionStep.EXTERNAL;
+    private boolean withResponse;
     private int retries;
 
     private final Runnable writeTimeout = () -> finish(Result.WRITE_TIMEOUT);
     private final Runnable ackTimeout = () -> finish(Result.ACK_TIMEOUT);
     private final Runnable next = this::write;
+    private final Runnable ready = this::readyToSend;
 
     /** Use the MTU reported for this connection and subscribe to notifications before sending. */
     public BleJpegWriter(BluetoothGatt gatt, int negotiatedMtu, Consumer<Result> listener) {
@@ -65,11 +69,50 @@ public final class BleJpegWriter implements AutoCloseable {
         if (Looper.myLooper() != handler.getLooper()) throw new IllegalStateException("Use the writer's Looper");
     }
 
-    /** Compresses the bitmap now. False means busy. Only CONFIRMED indicates a positive display reply. */
-    public boolean send(Bitmap bitmap) {
+    private void checkOpen() {
         checkThread();
-        if (closed) throw new IllegalStateException("Writer closed");
-        if (active != null) return false;
+        if (step == ProjectionStep.CLOSED) throw new IllegalStateException("Writer closed");
+    }
+
+    /** Optional. Wait for PROJECTION_READY before sending. No display status is inferred. */
+    public boolean startProjection() {
+        checkOpen();
+        ProjectionStep target = step.start();
+        if (active != null || target == step) return false;
+        step = target;
+        retries = 0;
+        handler.post(next);
+        return true;
+    }
+
+    private void readyToSend() {
+        if (step != ProjectionStep.SETTLING) return;
+        step = ProjectionStep.READY;
+        listener.accept(Result.PROJECTION_READY);
+    }
+
+    /** Stop only a session started here. Drain a pending ATT write before the two exit packets. */
+    public boolean stopProjection() {
+        checkOpen();
+        ProjectionStep target = step.stop(inFlight != null);
+        if (step == target) return false;
+        handler.removeCallbacks(ready);
+        handler.removeCallbacks(next);
+        handler.removeCallbacks(ackTimeout);
+        boolean cancelledImage = active != null;
+        active = null;
+        retries = 0;
+        step = target;
+        if (step == ProjectionStep.STOP) handler.post(next);
+        if (step == ProjectionStep.STOPPED) listener.accept(Result.PROJECTION_STOPPED);
+        if (cancelledImage) listener.accept(Result.CANCELLED);
+        return true;
+    }
+
+    /** Send one bitmap. False means busy or outside an explicitly started sending window. */
+    public boolean send(Bitmap bitmap) {
+        checkOpen();
+        if (active != null || !step.canSend()) return false;
         active = new BleJpegTransfer(InstrumentJpeg.encode(bitmap), mtu);
         retries = 0;
         handler.post(next);
@@ -79,26 +122,20 @@ public final class BleJpegWriter implements AutoCloseable {
     @SuppressLint("MissingPermission")
     @SuppressWarnings("deprecation")
     private void write() {
-        if (active == null || inFlight || active.awaitingAck()) return;
-        byte[] packet = active.packet();
-        withResponse = active.needsWriteResponse();
+        if (inFlight != null || (active != null && active.awaitingAck())) return;
+        byte[] packet = active == null ? step.packet() : active.packet();
+        withResponse = active == null || active.needsWriteResponse();
         int type = withResponse ? BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
                 : BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE;
-        boolean accepted;
-        boolean busy;
+        int status;
+        inFlight = packet;
         try {
             if (Build.VERSION.SDK_INT >= 33) {
-                int status = gatt.writeCharacteristic(tx, packet, type);
-                if (status == BluetoothStatusCodes.ERROR_MISSING_BLUETOOTH_CONNECT_PERMISSION) {
-                    finish(Result.PERMISSION);
-                    return;
-                }
-                accepted = status == BluetoothStatusCodes.SUCCESS;
-                busy = status == BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY;
+                status = gatt.writeCharacteristic(tx, packet, type);
             } else {
                 tx.setWriteType(type);
-                accepted = tx.setValue(packet) && gatt.writeCharacteristic(tx);
-                busy = !accepted;
+                status = tx.setValue(packet) && gatt.writeCharacteristic(tx)
+                        ? BluetoothStatusCodes.SUCCESS : BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY;
             }
         } catch (SecurityException denied) {
             finish(Result.PERMISSION);
@@ -107,28 +144,40 @@ public final class BleJpegWriter implements AutoCloseable {
             finish(Result.WRITE_FAILED);
             return;
         }
-        if (!accepted) {
-            if (busy && retries++ < 2) handler.postDelayed(next, 40);
+        if (status != BluetoothStatusCodes.SUCCESS) {
+            inFlight = null;
+            if (status == BluetoothStatusCodes.ERROR_MISSING_BLUETOOTH_CONNECT_PERMISSION) finish(Result.PERMISSION);
+            else if (status == BluetoothStatusCodes.ERROR_GATT_WRITE_REQUEST_BUSY && retries++ < 2) handler.postDelayed(next, 40);
             else finish(Result.WRITE_FAILED);
             return;
         }
         retries = 0;
-        inFlight = true;
-        active.submitted();
         handler.postDelayed(writeTimeout, 3_500);
-        if (withResponse) handler.postDelayed(ackTimeout, 4_000);
+        if (active != null) {
+            active.submitted();
+            if (withResponse) handler.postDelayed(ackTimeout, 4_000);
+        }
     }
 
     /** Forward BluetoothGattCallback.onCharacteristicWrite, including no-response writes. */
     public void onCharacteristicWrite(BluetoothGatt source, BluetoothGattCharacteristic channel, int status) {
-        BleJpegTransfer frame = active;
-        if (frame == null || source != gatt || channel != tx) return;
+        byte[] pending = inFlight;
+        if (pending == null || source != gatt || channel != tx) return;
         handler.post(() -> {
-            if (frame != active || !inFlight) return;
+            if (pending != inFlight) return;
             handler.removeCallbacks(writeTimeout);
-            inFlight = false;
+            inFlight = null;
             if (status != BluetoothGatt.GATT_SUCCESS) finish(Result.WRITE_FAILED);
-            else advance();
+            else if (active != null) advance();
+            else {
+                step = step.afterWrite();
+                switch (step) {
+                    case SETTLING -> handler.postDelayed(ready, 320);
+                    case STOP, RESET -> handler.post(next);
+                    case STOPPED -> listener.accept(Result.PROJECTION_STOPPED);
+                    default -> throw new IllegalStateException("Unexpected display transition");
+                }
+            }
         });
     }
 
@@ -146,7 +195,7 @@ public final class BleJpegWriter implements AutoCloseable {
 
     // A notification may arrive before Android reports the corresponding local write.
     private void advance() {
-        if (inFlight || active.awaitingAck()) return;
+        if (inFlight != null || active.awaitingAck()) return;
         switch (active.stage()) {
             case COMPLETE -> finish(Result.CONFIRMED);
             case REJECTED -> finish(Result.REJECTED);
@@ -160,17 +209,27 @@ public final class BleJpegWriter implements AutoCloseable {
     }
 
     private void finish(Result result) {
+        handler.removeCallbacks(ready);
         handler.removeCallbacks(next);
         handler.removeCallbacks(writeTimeout);
         handler.removeCallbacks(ackTimeout);
-        if (result != Result.CONFIRMED && result != Result.REJECTED) closed = true;
-        boolean notify = active != null;
+        boolean notify = active != null || switch (step) {
+            case START, SETTLING, DRAIN, STOP, RESET -> true;
+            case READY, NEEDS_STOP -> result == Result.DISCONNECTED;
+            default -> false;
+        };
+        if (result == Result.ACK_TIMEOUT && step == ProjectionStep.READY && inFlight == null) {
+            // No ambiguous ATT write remains. Allow an explicit stop but no further images.
+            step = ProjectionStep.NEEDS_STOP;
+        } else if (result != Result.CONFIRMED && result != Result.REJECTED) {
+            step = ProjectionStep.CLOSED;
+        }
         active = null;
-        inFlight = false;
+        inFlight = null;
         if (notify) listener.accept(result);
     }
 
-    /** Cancel further packets without closing or writing to the host's connection. */
+    /** Local cancellation only. To exit display mode, first stopProjection and wait for PROJECTION_STOPPED. */
     @Override public void close() {
         checkThread();
         finish(Result.CANCELLED);

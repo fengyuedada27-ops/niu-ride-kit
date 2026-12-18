@@ -4,9 +4,9 @@
 
 [运行示例](#运行示例) · [支持范围](#支持范围) · [仪表投屏](#仪表投屏) · [Android 接入](android/README.md) · [接入数据](#接入数据) · [常见问题](#常见问题) · [免责声明](DISCLAIMER.md) · [致谢](#致谢)
 
-这里收录「电池仪表」Android 和 iOS 应用中可独立使用的组件。Java 核心库只依赖标准库，提供数据解析、骑行统计和蓝牙图片分包。Android 模块提供登录弹窗、BLE 通知、图片压缩和投屏图片写入。Swift 包提供 Wi-Fi 视频投屏。三个模块可按需选用。
+这里收录「电池仪表」Android 和 iOS 应用中可独立使用的组件。Java 核心库只依赖标准库，提供数据解析、骑行统计和蓝牙图片分包。Android 模块提供登录弹窗、BLE 通知、蓝牙投屏启停和图片写入。Swift 包提供 Wi-Fi 视频投屏。三个模块可按需选用。
 
-**使用边界**　登录结果由接入方提供。本库不连接小牛账号服务，不包含车辆鉴权、密钥管理或控车功能。`BleNotifications` 只写入通知配置描述符（CCCD）。独立的 `BleJpegWriter` 只写投屏图片，不提供通用写入接口。投屏只处理接入方提供的画面，不抓取手机屏幕。请在停车后确认目标仪表和画面内容，阅读[适用范围与免责声明](DISCLAIMER.md)。
+**使用边界**　登录结果由接入方提供。本库不连接小牛账号服务，不包含车辆鉴权、密钥管理或控车功能。`BleNotifications` 只写入通知配置描述符（CCCD）。独立的 `BleJpegWriter` 仅发送投屏图片和固定的投屏启停报文，不提供通用写入接口。投屏只处理接入方提供的画面，不抓取手机屏幕。请在停车后确认目标仪表和画面内容，阅读[适用范围与免责声明](DISCLAIMER.md)。
 
 ## 运行示例
 
@@ -52,14 +52,20 @@ sh check.sh --android
 
 | 方式 | 接入方提供 | 组件负责 |
 | --- | --- | --- |
-| [蓝牙投屏写入](android/src/main/java/ridekit/android/BleJpegWriter.java) · Android | 345 × 255 位图、已获授权且已订阅通知的 EA52 连接、实际协商的 MTU | 压缩、[分包](src/main/java/ridekit/BleJpegTransfer.java)、串行 GATT 写入、节流、忙时重试、回执校验和超时处理 |
+| [蓝牙投屏](android/src/main/java/ridekit/android/BleJpegWriter.java) · Android | 345 × 255 位图、已获授权且已订阅通知的 EA52 连接、实际协商的 MTU | 启动投屏、压缩、[分包](src/main/java/ridekit/BleJpegTransfer.java)、串行 GATT 写入、回执校验、超时处理、停止投屏和显示复位 |
 | [Wi-Fi 视频](apple/Sources/RideKitProjection/WiFiProjection.swift) · iOS / macOS | 已连接的 Wi-Fi、仪表地址和连续的 `CGImage` | 建立 TCP 连接、启动投屏、编码 H.264、分片发送和处理心跳。支持 NX 风速 Pro 2026（800 × 480）和 NXT Hyper 2024（800 × 260）两种画面格式 |
 
-**发送蓝牙图片**　接入方先准备可接收图片的仪表会话，并转发系统回调。调用 `writer.send(bitmap)` 时只传位图。返回 `true` 表示已接收发送任务，收到 `CONFIRMED` 才表示仪表已确认收图。只需在 Java 中处理已有 JPEG 时，可以单独使用 `BleJpegTransfer`，它不会访问蓝牙。
+**蓝牙投屏的调用顺序**
 
-蓝牙图片逻辑取自 Android 1.0.28，Wi-Fi 投屏逻辑取自 iOS 1.0.3。**拆出的组件尚未做实车验证。** 已在两台 Android 16 模拟器之间通过 GATT 连续发送合成图片，接收端重组、解码并逐字节核对 JPEG。两种视频格式已在本机回环连接中验证，并用独立解码器检查输出。车型名称用于区分协议和尺寸，具体兼容性取决于仪表和固件。
+1. 连接准备好后转发系统回调，调用 `writer.startProjection()`。启动包写入成功后等待约 320 毫秒，收到 `PROJECTION_READY` 再供图。
+2. 调用 `writer.send(bitmap)`。返回 `true` 表示已接收发送任务，收到 `CONFIRMED` 才表示仪表已确认收图。
+3. 先停止供图，再调用 `writer.stopProjection()`。写入器取消待发分片，依次写入退出和显示复位报文。收到 `PROJECTION_STOPPED` 后可重新启动，或调用 `close()` 并释放连接。
 
-见[投屏接入指南](PROJECTION.md)，内含 Java 和 Swift 示例、回执处理及故障排查。`sh check.sh` 测试分包和回执，`sh check.sh --android` 另行编译写入器。两个命令都不会连接设备。在装有 Xcode 和 Swift 6 工具链的 Mac 上，从仓库根目录运行 Wi-Fi 投屏测试。
+启停事件表示本地流程完成，无法确认仪表实际显示的画面。**`close()` 只取消本地任务**，不能代替正常停止。已有投屏会话的应用可以继续直接调用 `send`，由应用自行启停。纯 Java 的 `BleJpegTransfer` 不访问蓝牙。
+
+蓝牙投屏逻辑取自 Android 1.0.28，Wi-Fi 投屏逻辑取自 iOS 1.0.3。**拆出的组件尚未做实车验证。** 已在两台 Android 16 模拟器之间通过 GATT 验证投屏启停、连续发图和传输中停止，接收端重组、解码并逐字节核对 JPEG。两种视频格式已在本机回环连接中验证，并用独立解码器检查输出。车型名称用于区分协议和尺寸，具体兼容性取决于仪表和固件。
+
+见[投屏接入指南](PROJECTION.md)，内含 Java 和 Swift 示例、回执处理及故障排查。`sh check.sh` 测试分包和回执，`sh check.sh --android` 另行编译写入器并测试启停顺序和固定报文。两个命令都不会连接设备。在装有 Xcode 和 Swift 6 工具链的 Mac 上，从仓库根目录运行 Wi-Fi 投屏测试。
 
 ```sh
 xcrun swift test --disable-xctest

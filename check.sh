@@ -33,6 +33,9 @@ if [ "${1:-}" = --android ]; then
         android/src/main/java/ridekit/android/*.java
     jar --create --file "$work/niu-ride-kit-android.jar" -C "$work/android" ridekit \
         LICENSE THIRD_PARTY_NOTICES.md DISCLAIMER.md LICENSES
+    compile -cp "$work/niu-ride-kit-android.jar" -d "$work/checks" \
+        android/src/test/java/ridekit/android/ProjectionStepTest.java
+    java -cp "$work/niu-ride-kit-android.jar:$work/checks" ridekit.android.ProjectionStepTest
     mv "$work/niu-ride-kit-android.jar" build/niu-ride-kit-android.jar
     echo "Android adapter compiled (API 35)"
 fi
