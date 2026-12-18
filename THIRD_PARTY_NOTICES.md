@@ -9,4 +9,10 @@
 | [lswlc33/maibms](https://github.com/lswlc33/maibms/tree/bc555842883182606e613777ae7481c8c0cea7cf) | `AntProtocol.java` 的新版实时帧结构、校验和字段布局参考该实现，适配为独立 Java 解析器 | [MIT](LICENSES/maibms-MIT.txt) · Copyright (c) 2026 lswlc33 |
 | [syssi/esphome-ant-bms](https://github.com/syssi/esphome-ant-bms/tree/main/components/ant_bms_old_ble) | `AntProtocol.java` 参考经典版帧布局和校验方式，改为 Java 字节流解析，省略 ESPHome 集成与通信逻辑 | [Apache License 2.0](LICENSES/esphome-ant-bms-Apache-2.0.txt) |
 
-示例和测试均使用为本项目构造的数据。README 中列出的文档参考项目没有作为代码依赖打包。
+## 投屏与协议参考
+
+「电池仪表」iOS 版在适配 Wi-Fi 投屏时参考了 [LuoJuly/Carwithin_NIU 的 iOS 1.5.32 niu.6](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.6)（[AGPL-3.0](https://github.com/LuoJuly/Carwithin_NIU/blob/ios-v1.5.32-niu.6/LICENSE)）。本仓库从「电池仪表」中拆出投屏会话、H.264 编码和仪表分包逻辑，改为由接入方提供目标地址与画面。
+
+根据 [Carwithin_NIU 的致谢](https://github.com/LuoJuly/Carwithin_NIU#致谢)，NX 仪表 Wi-Fi TCP 方案源自 [DestroyerNo18/Carwithin-NX2026pro5inch](https://github.com/DestroyerNo18/Carwithin-NX2026pro5inch)，原始框架来自 [xmz28/CarWithin](https://github.com/xmz28/CarWithin)。该项目还感谢 SakanaToT 分享时间戳与分片的实现思路，以及 [Xing08](https://github.com/loyekozej483-design/shoujiyibiao) 分享蓝牙图片投屏经验。这里列出这些相关工作，供读者追溯来源。本仓库的蓝牙图片组件从「电池仪表」Android 版拆出。
+
+[BaesTheorem/niu-kqi](https://github.com/BaesTheorem/niu-kqi) 提供了账号接口、蓝牙通信及寄存器字段的研究参考。以上参考项目未作为依赖打包。示例和测试均使用为本项目构造的数据。

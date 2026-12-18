@@ -1,12 +1,12 @@
 # 电池仪表 · NIU Ride Kit
 
-**用 Java 解析电池、控制器和车辆状态，计算骑行能耗。在 Android 上还可以接入登录表单和蓝牙通知。**
+**解析电池、控制器和车辆状态，计算骑行能耗，向兼容仪表投送画面。**
 
-[运行示例](#运行示例) · [支持范围](#支持范围) · [Android 接入](android/README.md) · [接入数据](#接入数据) · [常见问题](#常见问题) · [免责声明](DISCLAIMER.md) · [致谢](#致谢)
+[运行示例](#运行示例) · [支持范围](#支持范围) · [仪表投屏](#仪表投屏) · [Android 接入](android/README.md) · [接入数据](#接入数据) · [常见问题](#常见问题) · [免责声明](DISCLAIMER.md) · [致谢](#致谢)
 
-这是「电池仪表」Android App 的部分开源代码。Java 核心库只依赖标准库，可处理已有数据。可选的 Android 模块提供登录弹窗、BLE 扫描、连接、通知订阅和断线重连。
+这里收录「电池仪表」Android 和 iOS 应用中可独立使用的组件。Java 核心库只依赖标准库，提供数据解析、骑行统计和蓝牙图片分包。Android 模块提供登录弹窗、BLE 通知和图片压缩。Swift 包提供 Wi-Fi 视频投屏。三个模块可按需选用。
 
-**使用边界**　登录结果由接入方提供。本库不连接小牛账号服务，不包含车辆鉴权、密钥管理、车控或投屏代码。订阅通知时只写入通知配置描述符（CCCD），不向设备发送业务指令。需要认证或轮询的设备可能只显示已连接，收不到车况。
+**使用边界**　登录结果由接入方提供。本库不连接小牛账号服务，不包含车辆鉴权、密钥管理或控车功能。蓝牙通知组件只写入通知配置描述符（CCCD）。投屏只处理接入方提供的画面，不抓取手机屏幕。请在停车后确认目标仪表和画面内容，阅读[适用范围与免责声明](DISCLAIMER.md)。
 
 ## 运行示例
 
@@ -21,6 +21,7 @@ sh check.sh
 ```text
 7 checks passed
 3 session and notification checks passed
+3 BLE JPEG checks passed
 BMS   76%  52.0 V  10.0 A  520 W  spread 10 mV
 LDJN  300 rpm  25.55 km/h (reference)
 Ride  3.6 s covered  0.52 Wh net
@@ -45,7 +46,22 @@ sh check.sh --android
 | [会话状态](src/main/java/ridekit/LoginSession.java) · [登录弹窗](android/src/main/java/ridekit/android/LoginDialog.java) | 接入方返回的登录结果 | 防重复提交、失败重试、退出、过期和旧回调隔离 | 只保存内存状态，进程重启后从未登录开始 |
 | [Android BLE](android/src/main/java/ridekit/android/BleNotifications.java) | 用户选定的设备及服务、特征 UUID | 扫描、连接、订阅通知和可选重连 | 仅接收 Notify 通知，连接成功不代表已通过设备认证 |
 
-核心逻辑取自「电池仪表」Android 1.0.28 正式版，拆分时移除了应用专用依赖，并把登录结果、设备选择和权限管理交给接入方。自动化测试使用合成数据。另在两台 Android 16 模拟器间验证了扫描、连接、订阅、分包接收和断线重连。尚未对拆出的组件做实车验证。使用前请阅读[适用范围与免责声明](DISCLAIMER.md)。
+上表组件取自「电池仪表」Android 1.0.28 正式版。自动化测试使用合成数据。另在两台 Android 16 模拟器间验证了扫描、连接、订阅、分包接收和断线重连。
+
+## 仪表投屏
+
+| 方式 | 接入方提供 | 组件负责 |
+| --- | --- | --- |
+| [蓝牙图片](src/main/java/ridekit/BleJpegTransfer.java) · Java / Android | 345 × 255 的 JPEG 或 Android 位图、已协商的 MTU 和可用的明文图片通道 | [压缩位图](android/src/main/java/ridekit/android/InstrumentJpeg.java)、分包、校验和处理仪表回执。接入方负责实际写入和超时 |
+| [Wi-Fi 视频](apple/Sources/RideKitProjection/WiFiProjection.swift) · iOS / macOS | 已连接的 Wi-Fi、仪表地址和连续的 `CGImage` | 建立 TCP 连接、启动投屏、编码 H.264、分片发送和处理心跳。支持 NX 风速 Pro 2026（800 × 480）和 NXT Hyper 2024（800 × 260）两种画面格式 |
+
+蓝牙图片逻辑取自 Android 1.0.28，Wi-Fi 投屏逻辑取自 iOS 1.0.3。**拆出的组件尚未做实车验证。** 已用合成图片比对蓝牙分包，在本机回环连接中验证两种视频格式，并用独立解码器检查输出。车型名称用于区分协议和尺寸，具体兼容性取决于仪表和固件。
+
+见[投屏接入指南](PROJECTION.md)，内含 Java 和 Swift 示例、回执处理及故障排查。蓝牙部分随 `sh check.sh` 测试。在装有 Xcode 和 Swift 6 工具链的 Mac 上，从仓库根目录运行 Wi-Fi 投屏测试。
+
+```sh
+xcrun swift test --disable-xctest
+```
 
 ## 接入数据
 
@@ -96,11 +112,10 @@ class Trip {
 
 - 感谢 [lswlc33/maibms](https://github.com/lswlc33/maibms) 对蚂蚁保护板新版实时帧的整理。
 - 感谢 [syssi/esphome-ant-bms](https://github.com/syssi/esphome-ant-bms/tree/main/components/ant_bms_old_ble) 提供经典版协议的实现参考。
-
-以下两项致谢涉及「电池仪表」App 的协议研究与适配。仓库中的登录表单和 BLE 连接组件独立于厂商服务。
-
 - 感谢 [BaesTheorem/niu-kqi](https://github.com/BaesTheorem/niu-kqi) 对小牛云端账号接口、蓝牙通信协议及寄存器字段的公开研究，为「电池仪表」的协议分析与功能适配提供了参考。
-- 感谢 [LuoJuly/Carwithin_NIU](https://github.com/LuoJuly/Carwithin_NIU) 在小牛仪表投屏、车型适配及 Wi-Fi 直连方面的开源探索与经验分享。本页也借鉴了该项目区分设备支持范围与实测结果的写法。
+- 感谢 [LuoJuly/Carwithin_NIU](https://github.com/LuoJuly/Carwithin_NIU) 分享小牛仪表投屏和车型适配经验。「电池仪表」的 Wi-Fi 投屏参考了其 [iOS 1.5.32 niu.6](https://github.com/LuoJuly/Carwithin_NIU/releases/tag/ios-v1.5.32-niu.6)。本页也借鉴了该项目区分支持范围与实测结果的写法。
+- 感谢 [DestroyerNo18/Carwithin-NX2026pro5inch](https://github.com/DestroyerNo18/Carwithin-NX2026pro5inch) 分享 NX 仪表 Wi-Fi TCP 投屏方案，感谢 [xmz28/CarWithin](https://github.com/xmz28/CarWithin) 提供原始投屏框架。
+- 感谢 [Xing08](https://github.com/loyekozej483-design/shoujiyibiao) 分享小牛 NXT 仪表蓝牙图片投屏的实现。各项目与本仓库的关系见[第三方说明](THIRD_PARTY_NOTICES.md)。
 
 ## 许可
 

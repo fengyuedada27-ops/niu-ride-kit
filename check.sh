@@ -26,6 +26,7 @@ compile -cp "$work/niu-ride-kit.jar" -d "$work/checks" \
     src/test/java/ridekit/*.java examples/ReadRide.java
 java -cp "$work/niu-ride-kit.jar:$work/checks" ridekit.RideKitTest
 java -cp "$work/niu-ride-kit.jar:$work/checks" ridekit.CommunicationTest
+java -Djava.awt.headless=true -cp "$work/niu-ride-kit.jar:$work/checks" ridekit.BleJpegTransferTest
 java -cp "$work/niu-ride-kit.jar:$work/checks" ReadRide
 if [ "${1:-}" = --android ]; then
     compile -cp "$work/niu-ride-kit.jar:$platform" -d "$work/android" \
