@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | [lswlc33/maibms](https://github.com/lswlc33/maibms/tree/bc555842883182606e613777ae7481c8c0cea7cf) | `AntProtocol.java` 的新版实时帧结构、校验和字段布局参考该实现，适配为独立 Java 解析器 | [MIT](LICENSES/maibms-MIT.txt) · Copyright (c) 2026 lswlc33 |
 | [syssi/esphome-ant-bms](https://github.com/syssi/esphome-ant-bms/tree/main/components/ant_bms_old_ble) | `AntProtocol.java` 参考经典版帧布局和校验方式，改为 Java 字节流解析，省略 ESPHome 集成与通信逻辑 | [Apache License 2.0](LICENSES/esphome-ant-bms-Apache-2.0.txt) |
+| [BaesTheorem/niu-kqi](https://github.com/BaesTheorem/niu-kqi/blob/2c6e9b12b1f66279c1932ee67c349ec331ae9928/data/fields.json) | `BleTelemetry.java` 和 `NiuStatus.java` 参考 `data/fields.json` 的 `generic` 表，选取档位、速度、仪表与 BMS 电量、前后轮胎压与胎温的地址、宽度和类型 | [MIT](LICENSES/niu-kqi-MIT.txt) · Copyright (c) 2026 Alex Hedtke |
 
 ## 投屏与协议参考
 
@@ -17,6 +18,6 @@
 
 ## 账号与蓝牙通信
 
-账号登录、绑定车辆列表和本人绑定车辆的蓝牙凭据获取参考了 [BaesTheorem/niu-kqi 的 niu_cloud.py](https://github.com/BaesTheorem/niu-kqi/blob/main/niu_cloud.py)（[MIT](https://github.com/BaesTheorem/niu-kqi/blob/main/LICENSE)，Copyright (c) 2026 Alex Hedtke）。该项目的蓝牙通信和寄存器字段研究也为「电池仪表」提供了参考。
+账号登录、绑定车辆列表和本人绑定车辆的蓝牙凭据获取参考了 [BaesTheorem/niu-kqi 的 niu_cloud.py](https://github.com/BaesTheorem/niu-kqi/blob/main/niu_cloud.py)（[MIT](https://github.com/BaesTheorem/niu-kqi/blob/main/LICENSE)，Copyright (c) 2026 Alex Hedtke）。原车蓝牙只读车况从「电池仪表」Android 版的只读检测中拆出，保留表中列出的字段。分组读取、拒读拆分和连接管理由本项目实现。
 
 本仓库的 [NiuAccount](android/src/main/java/ridekit/android/NiuAccount.java) 从「电池仪表」Android 版的相应流程拆出并重写，增加了选车会话隔离、取钥前复核和当前连接匹配。以上参考项目未作为依赖打包。示例和测试均使用为本项目构造的数据。

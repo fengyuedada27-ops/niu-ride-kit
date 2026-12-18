@@ -61,11 +61,13 @@ public final class BleJpegWriter implements AutoCloseable {
         if (step == ProjectionStep.CLOSED) throw new IllegalStateException("Writer closed");
     }
 
+    boolean stopped() { return step == ProjectionStep.STOPPED; }
+
     /** Optional. Wait for PROJECTION_READY before sending. No display status is inferred. */
     public boolean startProjection() {
         checkOpen();
         ProjectionStep target = step.start();
-        if (active != null || target == step) return false;
+        if (session.readingTelemetry() || active != null || target == step) return false;
         step = target;
         handler.post(next);
         return true;

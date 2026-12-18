@@ -46,12 +46,39 @@ public final class BleHandshakeTest {
             byte[] accepted = ByteBuffer.allocate(16).putInt(15).array();
             check(auth.receive(reply(0x85, 0, material, accepted)) == null && auth.ready(), "Final response");
 
+            if (legacy) encryptedRead(auth, material);
+
             byte[] ping = randomBlock();
             byte[] pong = open(auth.keepAlive(reply(0x25, 0, material, ping)), 0xa5, 0, material);
             Arrays.fill(ping, 4, 16, (byte) 0);
             check(Arrays.equals(ping, pong), "Unexpected keepalive body");
         }
         check(!auth.ready(), "Closed session reused");
+    }
+
+    private static void encryptedRead(BleHandshake auth, byte[] material) throws Exception {
+        var read = new BleTelemetry.Read();
+        byte[] request = open(auth.telemetryRequest(read), 0x21, 0, material);
+        check(Arrays.equals(request, Arrays.copyOf(new byte[]{16, 0, 1, 16, 0, 2, 16, 0, 6}, 16)),
+                "Unexpected encrypted read");
+        byte[] dashboard = Arrays.copyOf(new byte[]{2, 25, 61}, 16);
+        dashboard[3] = 1;
+        for (byte[] bad : new byte[][]{reply(0xa1, 0, material, dashboard), reply(0xa1, 1, material, new byte[16]),
+                reply(0x81, 0, material, new byte[16])}) {
+            try {
+                auth.telemetryReply(read, bad);
+                throw new AssertionError("Invalid encrypted read accepted");
+            } catch (IllegalArgumentException expected) {
+                check(Arrays.equals(request, open(auth.telemetryRequest(read), 0x21, 0, material)), "Read shifted");
+            }
+        }
+        dashboard[3] = 0;
+        auth.telemetryReply(read, reply(0xa1, 0, material, dashboard));
+        auth.telemetryReply(read, reply(0xa1, 0, material, Arrays.copyOf(new byte[]{1, 3, -2, 1, 5, 21}, 16)));
+        auth.telemetryReply(read, reply(0xe1, 0, material, new byte[16]));
+        BleTelemetry data = read.result();
+        check(data.speedRaw == 25 && data.dashboardPercent() == 61 && data.bmsSocRaw == null
+                && data.frontPressureRaw == 259 && data.frontTemperatureRaw == -2, "Encrypted snapshot");
     }
 
     private static void rejectInvalid() throws Exception {

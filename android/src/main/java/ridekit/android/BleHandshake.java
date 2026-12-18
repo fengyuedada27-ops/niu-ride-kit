@@ -13,12 +13,12 @@ final class BleHandshake implements AutoCloseable {
     private enum Phase { NEW, FIRST, SECOND, FINAL, READY, CLOSED }
     private final SecureRandom random = new SecureRandom();
     private final byte[] challenge = new byte[4];
-    private final boolean foldedCrc;
+    private final boolean ea51;
     private Phase phase = Phase.NEW;
     private byte[] firstBlock, session;
 
-    BleHandshake(boolean foldedCrc) {
-        this.foldedCrc = foldedCrc;
+    BleHandshake(boolean ea51) {
+        this.ea51 = ea51;
     }
 
     boolean ready() { return phase == Phase.READY; }
@@ -95,6 +95,38 @@ final class BleHandshake implements AutoCloseable {
         }
     }
 
+    // EA51 uses one encrypted block for each of the fixed telemetry groups.
+    byte[] telemetryRequest(BleTelemetry.Read read) throws GeneralSecurityException {
+        if (!ready()) throw new IllegalStateException("Handshake incomplete");
+        if (!ea51) return read.plainRequest();
+        byte[] block = Arrays.copyOf(read.addresses(), 16);
+        try {
+            return encode(0x21, 0, session, block);
+        } finally {
+            wipe(block);
+        }
+    }
+
+    void telemetryReply(BleTelemetry.Read read, byte[] frame) throws GeneralSecurityException {
+        if (!ready()) throw new IllegalStateException("Handshake incomplete");
+        if (!ea51) {
+            read.plainReply(frame);
+            return;
+        }
+        if (frame.length != 20 || frame[0] != 1 || frame[2] != 0 || frame[19] != sum(frame)) throw rejected();
+        int op = frame[1] & 255;
+        if (op == 0xe1 || op == 0xc1) {
+            read.refused();
+            return;
+        }
+        byte[] block = decode(frame, 0xa1, 0, session);
+        try {
+            read.accept(block, true);
+        } finally {
+            wipe(block);
+        }
+    }
+
     private static int seconds() { return (int) (System.currentTimeMillis() / 1000L); }
 
     private static int crc(byte[] block) {
@@ -113,7 +145,7 @@ final class BleHandshake implements AutoCloseable {
     private void verifyChallenge(byte[] block) {
         int expected = crc(block);
         int actual = ByteBuffer.wrap(block).getShort(14) & 0xffff;
-        boolean folded = foldedCrc && actual == ((expected >>> 8) | (expected & 255));
+        boolean folded = ea51 && actual == ((expected >>> 8) | (expected & 255));
         int difference = 0;
         for (int i = 0; i < challenge.length; i++) difference |= challenge[i] ^ block[i];
         if (difference != 0 || (actual != expected && !folded)) throw rejected();

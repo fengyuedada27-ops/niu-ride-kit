@@ -4,7 +4,7 @@ package ridekit;
 import java.util.function.Consumer;
 
 /**
- * Two display flags from the known 18-byte status response. Only feed replies
+ * Display flags and dashboard charge from the known 18-byte status response. Only feed replies
  * from this specific poll. The wire format does not identify the requested fields.
  */
 public final class NiuStatus {
@@ -15,11 +15,17 @@ public final class NiuStatus {
     public final Boolean ignitionOn;
     public final boolean alarmSoundOn;
 
-    private NiuStatus(int acc, int alarm) {
+    /** Dashboard SOC as returned. A percentage is only meaningful in 0..100. */
+    public final int dashboardSocRaw;
+
+    private NiuStatus(int acc, int alarm, int soc) {
         int low = acc & 15;
         ignitionOn = low == 1 ? Boolean.TRUE : low == 2 ? Boolean.FALSE : null;
         alarmSoundOn = (alarm & 0x20) == 0;
+        dashboardSocRaw = soc & 255;
     }
+
+    public Integer dashboardPercent() { return dashboardSocRaw <= 100 ? dashboardSocRaw : null; }
 
     /** Accepts one complete, unencrypted status frame. Invalid input returns null. */
     public static NiuStatus decode(byte[] frame) {
@@ -30,8 +36,8 @@ public final class NiuStatus {
         int sum = 0;
         for (int i = 0; i < 23; i++) sum += frame[i] & 255;
         if ((sum & 255) != (frame[23] & 255)) return null;
-        // The two status words begin at payload offsets 0 and 4.
-        return new NiuStatus(frame[8] - 0x33, frame[10] - 0x33);
+        // Status words start at payload offsets 0 and 4. Dashboard SOC follows 4+4+4+2 bytes.
+        return new NiuStatus(frame[8] - 0x33, frame[10] - 0x33, frame[19] - 0x33);
     }
 
     /** One bounded stream per connection. Call reset on disconnect or a gap. */

@@ -25,7 +25,7 @@ public final class BleSession implements AutoCloseable {
     public enum Profile { EA52, EA51 }
     public enum Event {
         AUTHENTICATED, REJECTED, AUTH_TIMEOUT, CRYPTO_ERROR, PERMISSION,
-        WRITE_FAILED, WRITE_TIMEOUT, DISCONNECTED, CANCELLED
+        WRITE_FAILED, WRITE_TIMEOUT, DISCONNECTED, CANCELLED, READ_TIMEOUT, INVALID_READ
     }
 
     private final BluetoothGatt gatt;
@@ -35,6 +35,7 @@ public final class BleSession implements AutoCloseable {
     final Handler handler;
     private volatile BleHandshake handshake;
     private volatile BleJpegWriter images;
+    private volatile TelemetryRead reading;
     private volatile byte[] inFlight;
     private byte[] outbound, earlyReply, earlyPing;
     private boolean closed, awaitingReply, imageQueued, writingImage, retryPending;
@@ -105,11 +106,105 @@ public final class BleSession implements AutoCloseable {
         handler.post(this::drain);
     }
 
+    /**
+     * Request one fixed snapshot after AUTHENTICATED. A busy session returns false.
+     * On success the callback runs once. On failure or cancellation the session event
+     * ends the read instead. No automatic polling or retry after a timeout.
+     */
+    public boolean readTelemetry(Consumer<BleTelemetry> received) {
+        checkThread();
+        Objects.requireNonNull(received);
+        if (closed || handshake == null || !handshake.ready()) throw new IllegalStateException("Authentication required");
+        if (reading != null || (images != null && !images.stopped())) return false;
+        reading = new TelemetryRead(received);
+        handler.post(reading::next);
+        return true;
+    }
+
+    boolean readingTelemetry() { return reading != null; }
+
+    private final class TelemetryRead {
+        final BleTelemetry.Read plan = new BleTelemetry.Read();
+        final Consumer<BleTelemetry> received;
+        final Runnable timeout = () -> end(Event.READ_TIMEOUT);
+        volatile byte[] packet;
+        byte[] reply;
+        boolean submitted;
+
+        TelemetryRead(Consumer<BleTelemetry> received) { this.received = received; }
+
+        void next() {
+            if (closed || reading != this) return;
+            try {
+                packet = handshake.telemetryRequest(plan);
+            } catch (GeneralSecurityException | ProviderException failure) {
+                end(Event.CRYPTO_ERROR);
+                return;
+            }
+            drain();
+        }
+
+        void submitted() {
+            submitted = true;
+            handler.postDelayed(timeout, 4_000);
+        }
+
+        void receive(byte[] expected, byte[] frame) {
+            if (closed) return;
+            if (reading != this || !submitted || packet != expected || reply != null) {
+                end(Event.INVALID_READ);
+                return;
+            }
+            reply = frame;
+            advance();
+        }
+
+        // Notification and local write completion can arrive in either order.
+        void advance() {
+            if (reply == null || inFlight == packet) return;
+            handler.removeCallbacks(timeout);
+            try {
+                handshake.telemetryReply(plan, reply);
+            } catch (IllegalArgumentException malformed) {
+                end(Event.INVALID_READ);
+                return;
+            } catch (GeneralSecurityException | ProviderException failure) {
+                end(Event.CRYPTO_ERROR);
+                return;
+            }
+            clear();
+            if (plan.done()) {
+                reading = null;
+                received.accept(plan.result());
+            } else {
+                handler.postDelayed(this::next, 100);
+            }
+        }
+
+        void clear() {
+            BleHandshake.wipe(packet);
+            BleHandshake.wipe(reply);
+            packet = reply = null;
+            submitted = false;
+        }
+    }
+
+    private boolean readResponse(byte[] value) {
+        if (profile == Profile.EA51) {
+            if (value.length < 2 || value[0] != 1) return false;
+            int op = value[1] & 255;
+            return op == 0xa1 || op == 0x81 || op == 0xe1 || op == 0xc1;
+        }
+        return value.length >= 5 && value[0] == 0x5a && (value[1] & 255) == 0xa5
+                && ((value[4] & 255) == 0x81 || (value[4] & 255) == 0xc1);
+    }
+
     /** Create once after AUTHENTICATED. Keep forwarding callbacks to this session only. */
     public BleJpegWriter projection(int negotiatedMtu, Consumer<BleJpegWriter.Result> results) {
         checkThread();
         if (closed || handshake == null || !handshake.ready()) throw new IllegalStateException("Authentication required");
         if (profile != Profile.EA52) throw new IllegalStateException("Projection requires EA52");
+        if (reading != null) throw new IllegalStateException("Telemetry read in progress");
         if (images != null) throw new IllegalStateException("Projection writer already created");
         images = new BleJpegWriter(this, negotiatedMtu, results);
         return images;
@@ -132,16 +227,18 @@ public final class BleSession implements AutoCloseable {
         }
     }
 
-    // The only outgoing packets come from the handshake or the restricted projection writer.
+    // Handshake and keepalive have priority. Reads and projection cannot overlap.
     @SuppressLint("MissingPermission")
     @SuppressWarnings("deprecation")
     private void drain() {
-        if (closed || retryPending || inFlight != null || (outbound == null && !imageQueued)) return;
-        boolean image = outbound == null;
+        if (closed || retryPending || inFlight != null) return;
+        boolean query = outbound == null && reading != null && reading.packet != null && !reading.submitted;
+        boolean image = outbound == null && !query;
+        if (image && !imageQueued) return;
         if (image != writingImage) retries = 0;
         writingImage = image;
-        byte[] packet = image ? images.packet() : outbound;
-        boolean response = image ? images.needsResponse() : !handshake.ready();
+        byte[] packet = image ? images.packet() : query ? reading.packet : outbound;
+        boolean response = image ? images.needsResponse() : query || !handshake.ready();
         int type = response ? BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
                 : BluetoothGattCharacteristic.WRITE_TYPE_NO_RESPONSE;
         int status;
@@ -175,6 +272,8 @@ public final class BleSession implements AutoCloseable {
         if (image) {
             imageQueued = false;
             images.submitted(response);
+        } else if (query) {
+            reading.submitted();
         } else {
             outbound = null;
             awaitingReply = response;
@@ -194,6 +293,7 @@ public final class BleSession implements AutoCloseable {
             }
             inFlight = null;
             if (writingImage) images.written();
+            else if (reading != null && reading.packet == pending) reading.advance();
             else {
                 BleHandshake.wipe(pending);
                 if (earlyReply != null) {
@@ -209,7 +309,12 @@ public final class BleSession implements AutoCloseable {
     /** Only the selected connection and notification characteristic can advance this session. */
     public void onCharacteristicChanged(BluetoothGatt source, BluetoothGattCharacteristic channel, byte[] value) {
         if (source != gatt || channel != rx || value == null || value.length == 0 || value.length > 512) return;
-        if (handshake != null && value[0] == 1 && value.length == 20) {
+        TelemetryRead current = reading;
+        if (current != null && readResponse(value)) {
+            byte[] expected = current.packet;
+            byte[] copy = value.clone();
+            handler.post(() -> current.receive(expected, copy));
+        } else if (handshake != null && value[0] == 1 && value.length == 20) {
             byte[] copy = value.clone();
             handler.post(() -> accept(copy));
         } else {
@@ -278,8 +383,10 @@ public final class BleSession implements AutoCloseable {
         if (closed) return;
         closed = true;
         handler.removeCallbacksAndMessages(null);
-        boolean notify = event == Event.CRYPTO_ERROR
+        boolean notify = reading != null || event == Event.CRYPTO_ERROR
                 || (handshake != null && (event != Event.CANCELLED || !handshake.ready()));
+        if (reading != null) reading.clear();
+        reading = null;
         if (handshake != null) handshake.close();
         BleHandshake.wipe(outbound);
         BleHandshake.wipe(earlyReply);

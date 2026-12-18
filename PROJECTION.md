@@ -13,7 +13,7 @@
 - **由本库鉴权**　按 [BleSession 示例](android/README.md#蓝牙鉴权)传入自备密钥，或让[车主登录组件](android/README.md#车主登录与取钥)为所选车辆取钥并发起握手。收到 `AUTHENTICATED` 后调用 `session.projection(mtu, results)`，把所有 GATT 回调只转发给 `session`。保活应答与投屏会串行写入。跳过下面的直接构造示例。
 - **由应用鉴权**　如果应用已完成鉴权，按下方示例直接创建 [BleJpegWriter](android/src/main/java/ridekit/android/BleJpegWriter.java)，由应用负责保活。不要在同一连接上同时创建两种写入器。
 
-`BleNotifications` 只订阅通知。EA51 的支持范围限于鉴权与保活，无法创建投屏写入器。
+`BleNotifications` 只订阅通知。EA51 支持鉴权、保活和[只读车况](android/README.md#原车蓝牙只读车况)，无法创建投屏写入器。EA52 上请先读完车况再创建投屏写入器。已用 `startProjection()` 开启投屏时，先调用 `stopProjection()` 并等待 `PROJECTION_STOPPED`，再读取车况。
 
 写入器固定匹配 EA52 服务及其通知、写入特征，要求支持 Notify、Write 和 Write Without Response。传入 `onMtuChanged` 成功返回的实际 MTU（26 至 517）。默认值 23 无法容纳元数据包。连接不匹配或 MTU 越界时，构造函数抛出 `IllegalArgumentException`。
 

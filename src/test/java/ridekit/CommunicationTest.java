@@ -58,6 +58,15 @@ public final class CommunicationTest {
 
     private static void invalidResponses() {
         byte[] valid = sample(1, true);
+        for (int raw : new int[]{0, 77, 100, 101, 255}) {
+            byte[] soc = valid.clone();
+            soc[19] += (byte) raw;
+            soc[23] += (byte) raw;
+            NiuStatus decoded = NiuStatus.decode(soc);
+            check(decoded.dashboardSocRaw == raw, "Wrong dashboard offset");
+            check(raw <= 100 ? decoded.dashboardPercent() == raw : decoded.dashboardPercent() == null,
+                    "Invalid percentage conversion");
+        }
         check(NiuStatus.decode(null) == null, "Null frame accepted");
         check(NiuStatus.decode(Arrays.copyOf(valid, 24)) == null, "Short frame accepted");
         for (int i = 0; i < valid.length; i++) {

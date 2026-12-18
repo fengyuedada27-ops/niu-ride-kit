@@ -37,6 +37,7 @@ if [ "${1:-}" = --android ]; then
         android/src/test/java/ridekit/android/*.java
     java -cp "$work/niu-ride-kit-android.jar:$work/checks" ridekit.android.ProjectionStepTest
     java -cp "$work/niu-ride-kit-android.jar:$work/checks" ridekit.android.BleHandshakeTest
+    java -cp "$work/niu-ride-kit-android.jar:$work/checks" ridekit.android.BleTelemetryTest
     java -cp "$work/niu-ride-kit-android.jar:$work/checks" ridekit.android.OwnedVehiclesTest
     mv "$work/niu-ride-kit-android.jar" build/niu-ride-kit-android.jar
     echo "Android adapter compiled (API 35)"
