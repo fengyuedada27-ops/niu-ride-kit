@@ -82,7 +82,11 @@ class Trip {
 
 - 感谢 [lswlc33/maibms](https://github.com/lswlc33/maibms) 对蚂蚁保护板新版实时帧的整理。
 - 感谢 [syssi/esphome-ant-bms](https://github.com/syssi/esphome-ant-bms/tree/main/components/ant_bms_old_ble) 提供经典版协议的实现参考。
-- 感谢 [LuoJuly/Carwithin_NIU](https://github.com/LuoJuly/Carwithin_NIU) 的作者清晰区分设备支持范围与实测结果。本页借鉴了这一写法，未引入该项目的程序代码。
+
+以下两项致谢涉及「电池仪表」App 的研究与适配。当前开源库不含账号登录、原车蓝牙连接或仪表投屏代码。
+
+- 感谢 [BaesTheorem/niu-kqi](https://github.com/BaesTheorem/niu-kqi) 对小牛云端账号接口、蓝牙通信协议及寄存器字段的公开研究，为「电池仪表」的协议分析与功能适配提供了参考。
+- 感谢 [LuoJuly/Carwithin_NIU](https://github.com/LuoJuly/Carwithin_NIU) 在小牛仪表投屏、车型适配及 Wi-Fi 直连方面的开源探索与经验分享。本页也借鉴了该项目区分设备支持范围与实测结果的写法。
 
 ## 许可
 
